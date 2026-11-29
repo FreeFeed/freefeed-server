@@ -1,4 +1,4 @@
-import { difference, intersectionBy, uniq, uniqBy } from 'lodash-es';
+import { compact, difference, intersectionBy, uniq, uniqBy } from 'lodash-es';
 
 import { dbAdapter, User, Group, Post, Comment, PubSub as pubSub, Timeline } from '../models';
 import { extractMentions as extractArticleMentions } from '../models/article-body';
@@ -749,14 +749,11 @@ export class EventService {
       return;
     }
 
-    // Posts can have non-unique destinationFeedIds, so we need to uniq them
-    const postFeeds = await dbAdapter.getTimelinesByIntIds(uniq(post.destinationFeedIds));
+    const postAuthor = await dbAdapter.getUserById(post.userId);
 
-    const participantIds = postFeeds.filter((f) => f.isDirects()).map((f) => f.userId);
-    const participants = await dbAdapter.getUsersByIds(participantIds);
-    const postAuthor = participants.find((u) => u.id === post.userId);
+    // Notify only the initiator and the post author
     await Promise.all(
-      [initiator, ...participants].map((user) =>
+      uniqBy(compact([initiator, postAuthor]), 'id').map((user) =>
         createEvent(
           user.intId,
           EVENT_TYPES.DIRECT_LEFT,
