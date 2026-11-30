@@ -1,7 +1,7 @@
-import { type File } from 'formidable';
-import { type Middleware } from 'koa';
+import type { File } from 'formidable';
+import type { Middleware } from 'koa';
 
-import { type KoaBodyMiddlewareOptions } from '../node_modules/koa-body/dist/esm/types';
+import type { KoaBodyMiddlewareOptions } from '../node_modules/koa-body/dist/esm/types';
 
 // Stands in for the package's own index.d.ts, see "paths" in tsconfig.json.
 export declare function koaBody(options?: Partial<KoaBodyMiddlewareOptions>): Middleware;

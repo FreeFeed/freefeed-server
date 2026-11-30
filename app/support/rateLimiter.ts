@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 
-import { type Context, type Next } from 'koa';
+import type { Context, Next } from 'koa';
 import RateLimiter from 'async-ratelimiter';
 import Redis from 'ioredis';
 import config from 'config';
