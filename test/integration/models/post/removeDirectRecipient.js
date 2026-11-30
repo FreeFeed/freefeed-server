@@ -122,9 +122,9 @@ describe('Post removeDirectRecipient method', () => {
           expect(events, 'to satisfy', [{ ...expectedEvent, user_id: mars.intId }]);
         });
 
-        it(`should send "${EVENT_TYPES.DIRECT_LEFT}" notification to Venus`, async () => {
+        it(`should not send "${EVENT_TYPES.DIRECT_LEFT}" notification to Venus`, async () => {
           const events = await dbAdapter.getUserEvents(venus.intId, [EVENT_TYPES.DIRECT_LEFT]);
-          expect(events, 'to satisfy', [{ ...expectedEvent, user_id: venus.intId }]);
+          expect(events, 'to be empty');
         });
       });
     });

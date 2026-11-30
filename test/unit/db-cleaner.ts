@@ -1,4 +1,4 @@
-import { type Knex } from 'knex';
+import type { Knex } from 'knex';
 import { describe, it } from 'mocha';
 import expect from 'unexpected';
 

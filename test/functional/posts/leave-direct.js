@@ -111,11 +111,9 @@ describe('POST /v2/posts/:postId/leave', () => {
           expect(text, 'to be', '@mars left a direct message created by you');
         });
 
-        it(`should create notification for Venus`, async () => {
+        it(`should not create notification for Venus`, async () => {
           const events = await getSerializedEvents(venus.user.id);
-          expect(events.events, 'to have length', 1);
-          const text = stripHTML(getEventText(events.events[0], events.users, events.groups));
-          expect(text, 'to be', '@mars left a direct message created by @luna');
+          expect(events.events, 'to be empty');
         });
       });
     });

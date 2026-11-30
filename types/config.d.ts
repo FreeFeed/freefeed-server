@@ -17,6 +17,8 @@ declare module 'config' {
     trustProxyHeaders: boolean;
     proxyIpHeader: string;
     logResponseTime: boolean;
+    monitorPrefix: string;
+    datadog: { host: string | null; port: number | null };
     adminEmail: string;
     media: {
       url: string;
@@ -104,9 +106,11 @@ declare module 'config' {
       initialLength: {
         post: number;
         comment: number;
+        article: number;
       };
       stopWords: string[];
       maxAttempts: number;
+      maxLength: number;
     };
 
     jobManager: {

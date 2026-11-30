@@ -2,10 +2,11 @@ import { setInterval } from 'timers/promises';
 
 import createDebug from 'debug';
 import Raven from 'raven';
-import monitor from 'monitor-dog';
 import config from 'config';
 
-import { Job, type JobHandler } from '../models';
+import monitor from '../support/monitor';
+import { Job } from '../models';
+import type { JobHandler } from '../models';
 
 const debug = createDebug('freefeed:jobs:debug');
 
@@ -66,7 +67,6 @@ export function keepJobLockedMiddleware(handler: JobHandler<unknown>): JobHandle
 async function keepJobLocked(job: Job, intervalSec: number, signal: AbortSignal): Promise<void> {
   // Re-lock the job every 0.7 of 'intervalSec'
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   for await (const _ of setInterval(intervalSec * 1000 * 0.7, null, { signal })) {
     debug(`${job.name}: re-locking the job ${job.id}`);
     await job.setUnlockAt(intervalSec);

@@ -1,10 +1,10 @@
 import fs from 'fs';
 
 import createDebug from 'debug';
-import Application, { type DefaultState } from 'koa';
+import Application from 'koa';
+import type { DefaultState } from 'koa';
 import config from 'config';
 import { koaBody } from 'koa-body';
-import methodOverride from 'koa-methodoverride';
 import morgan from 'koa-morgan';
 import responseTime from 'koa-response-time';
 import conditional from 'koa-conditional-get';
@@ -19,8 +19,9 @@ import { originMiddleware } from './setup/initializers/origin';
 import { maintenanceCheck } from './support/maintenance';
 import { reportError } from './support/exceptions';
 import { normalizeInputStrings } from './controllers/middlewares/normalize-input';
-import { type AppContext } from './support/types';
+import type { AppContext } from './support/types';
 import { apiVersionMiddleware } from './setup/initializers/api-version';
+import { methodOverrideMiddleware } from './setup/initializers/method-override';
 import { asyncContextMiddleware } from './support/app-async-context';
 import { nodeDirname } from './support/node-dirname';
 
@@ -50,7 +51,22 @@ class FreefeedApp extends Application<DefaultState, AppContext> {
         formLimit: config.attachments.fileSizeLimit,
         jsonLimit: config.attachments.fileSizeLimit,
         textLimit: config.attachments.fileSizeLimit,
-        formidable: { maxFileSize: config.attachments.fileSizeLimit },
+        formidable: {
+          maxFileSize: config.attachments.fileSizeLimit,
+          allowEmptyFiles: true,
+          // The default of 1 rejects empty files despite allowEmptyFiles.
+          minFileSize: 0,
+        },
+        onError(err) {
+          // formidable keeps the HTTP status in httpCode, Koa reads it from status
+          const { httpCode } = err as { httpCode?: number };
+
+          if (httpCode) {
+            Object.assign(err, { status: httpCode, expose: httpCode < 500 });
+          }
+
+          throw err;
+        },
       }),
     );
     this.use((ctx, next) => {
@@ -61,18 +77,7 @@ class FreefeedApp extends Application<DefaultState, AppContext> {
     });
     this.use(originMiddleware);
     this.use(apiVersionMiddleware);
-    this.use(
-      methodOverride((req) => {
-        if (req.body && typeof req.body === 'object' && '_method' in req.body) {
-          // look in urlencoded POST bodies and delete it
-          const method = req.body._method as string;
-          Reflect.deleteProperty(req.body, '_method');
-          return method;
-        }
-
-        return undefined as unknown as string; // otherwise, no need to override
-      }),
-    );
+    this.use(methodOverrideMiddleware);
 
     this.use(async (ctx, next) => {
       ctx.response.set('X-Freefeed-Server', pkg.version);
