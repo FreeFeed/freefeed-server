@@ -64,6 +64,25 @@ describe('Basic realtime operations with the modern client', () => {
     });
   });
 
+  for (const [label, invalidId] of [
+    ['null', null],
+    ['a number', 42],
+    ['an object', {}],
+  ]) {
+    it(`should reject ${label} as a subscription channel ID without joining any room`, async () => {
+      await expect(
+        lunaSession.sendAsync('subscribe', {
+          timeline: [lunaTimelineId, invalidId],
+        }),
+        'to be rejected with',
+        'Channel IDs must be strings',
+      );
+
+      const status = await lunaSession.sendAsync('status', null);
+      expect(status.rooms, 'to equal', {});
+    });
+  }
+
   it(`should allow to unsubscribe from Luna timeline`, async () => {
     await lunaSession.sendAsync('subscribe', { timeline: [lunaTimelineId] });
     const resp = await lunaSession.sendAsync('unsubscribe', { timeline: [lunaTimelineId] });
