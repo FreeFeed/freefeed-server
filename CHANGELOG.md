@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.33.0] - Not released
 
+### Fixed
+- Realtime `subscribe` now rejects non-string channel IDs before joining any
+  rooms and does not report these invalid subscription payloads to Sentry.
+
 ## [2.32.0] - 2026-11-30
 
 ### Added
