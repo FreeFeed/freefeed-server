@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Realtime `subscribe` now rejects non-string channel IDs before joining any
   rooms and does not report these invalid subscription payloads to Sentry.
+- Mitigated user enumeration: unified login error messages for unknown users and
+  wrong passwords, made `POST /v1/passwords` always return `200` regardless of
+  whether the email exists, and hid `invitedBy` in user profiles from anonymous
+  viewers.
 
 ## [2.32.0] - 2026-11-30
 

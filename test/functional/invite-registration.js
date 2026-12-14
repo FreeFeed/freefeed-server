@@ -51,8 +51,15 @@ describe('User registration by invites', () => {
       expect(resp, 'to satisfy', { __httpCode: 200 });
     });
 
-    it(`should be 'luna' in 'invitedBy' field of Mars info`, async () => {
+    it(`should hide 'invitedBy' field of Mars info from anonymous viewers`, async () => {
       const resp = await performJSONRequest('GET', `/v1/users/mars`);
+      expect(resp, 'to satisfy', { __httpCode: 200, invitedBy: null });
+    });
+
+    it(`should be 'luna' in 'invitedBy' field of Mars info for authenticated viewers`, async () => {
+      const resp = await performJSONRequest('GET', `/v1/users/mars`, null, {
+        Authorization: `Bearer ${luna.authToken}`,
+      });
       expect(resp, 'to satisfy', { __httpCode: 200, invitedBy: luna.username });
     });
   });

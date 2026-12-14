@@ -56,7 +56,7 @@ describe('SessionController', () => {
       const resp = await sessionRequest('username', userData.password);
       expect(resp.status, 'to equal', 401);
       const respBody = await resp.json();
-      expect(respBody, 'to satisfy', { err: 'We could not find the nickname you provided.' });
+      expect(respBody, 'to satisfy', { err: 'Invalid username or password.' });
     });
 
     it('should not sign in with an invalid password', async () => {
@@ -64,7 +64,7 @@ describe('SessionController', () => {
       expect(resp.status, 'to equal', 401);
       const respBody = await resp.json();
       expect(respBody, 'to satisfy', {
-        err: 'The password you provided does not match the password in our system.',
+        err: 'Invalid username or password.',
       });
     });
 
@@ -90,7 +90,7 @@ describe('SessionController', () => {
       expect(resp.status, 'to equal', 401);
       const respBody = await resp.json();
       expect(respBody, 'to satisfy', {
-        err: 'The password you provided does not match the password in our system.',
+        err: 'Invalid username or password.',
       });
     });
 
@@ -106,7 +106,7 @@ describe('SessionController', () => {
       expect(resp.status, 'to equal', 401);
       const respBody = await resp.json();
       expect(respBody, 'to satisfy', {
-        err: 'The password you provided does not match the password in our system.',
+        err: 'Invalid username or password.',
       });
     });
 
