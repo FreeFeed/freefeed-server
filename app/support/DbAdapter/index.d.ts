@@ -542,6 +542,7 @@ export class DbAdapter {
     uid: UUID,
     expectedVersion: number,
     params: ArticleEditableContent,
+    tags?: string[],
   ): Promise<ArticleUpdateResult>;
   setArticlePost(uid: UUID, postId: UUID | null): Promise<boolean>;
   getVisibleArticleIds(

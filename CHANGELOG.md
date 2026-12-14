@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added pixel count validation before resizing profile pictures and ensured
   email delivery errors are logged and reported to Sentry instead of silently
   ignored.
+- Hardened Articles API: added max limits for article body (200k chars) and tags
+  (50), moved tag updates into the versioned `updateArticle` transaction, fixed
+  stale `updatedAt` in `PUT /v2/articles/:id`, returned `409` on repeated
+  `POST /v2/undo/articleDelete`, prevented concurrent `detach` from issuing
+  duplicate undo tokens, kept articles with soft-deleted posts visible in the
+  author's drafts list, and ensured realtime events for such articles still
+  reach the author.
 
 ## [2.32.0] - 2026-11-30
 

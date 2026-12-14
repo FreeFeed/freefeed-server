@@ -689,7 +689,8 @@ export default class PubsubListener {
         return;
       }
 
-      const post = article.postId ? await dbAdapter.getPostById(article.postId) : null;
+      const rawPost = article.postId ? await dbAdapter.getPostById(article.postId) : null;
+      const post = rawPost && !(await rawPost.isDeleting()) ? rawPost : null;
       const rooms = [`user:${article.authorId}`];
 
       if (post) {
@@ -705,7 +706,13 @@ export default class PubsubListener {
     };
 
   onArticleDestroy = async ({ articleId, authorId, postId = null, excludeAuthor = false }) => {
-    const post = postId ? await dbAdapter.getPostById(postId) : null;
+    const rawPost = postId ? await dbAdapter.getPostById(postId) : null;
+    const post = rawPost && !(await rawPost.isDeleting()) ? rawPost : null;
+
+    if (!post && excludeAuthor) {
+      return;
+    }
+
     const rooms = [`user:${authorId}`];
 
     if (post) {
