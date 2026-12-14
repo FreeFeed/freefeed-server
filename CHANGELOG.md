@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Realtime `subscribe` now rejects non-string channel IDs before joining any
   rooms and does not report these invalid subscription payloads to Sentry.
+- Handled negative `limit` query parameters gracefully instead of returning 500.
+- Sanitized quotes, backslashes, and control characters (CRLF) in S3
+  `Content-Disposition` filenames.
+- Added pixel count validation before resizing profile pictures and ensured
+  email delivery errors are logged and reported to Sentry instead of silently
+  ignored.
 
 ## [2.32.0] - 2026-11-30
 
