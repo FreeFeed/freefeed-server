@@ -10,6 +10,7 @@ import responseTime from 'koa-response-time';
 import conditional from 'koa-conditional-get';
 import etag from '@koa/etag';
 import koaStatic from 'koa-static';
+import mime from 'mime-types';
 import requestId from 'koa-requestid';
 
 import pkg from '../package.json' with { type: 'json' };
@@ -48,9 +49,9 @@ class FreefeedApp extends Application<DefaultState, AppContext> {
     this.use(
       koaBody({
         multipart: true,
-        formLimit: config.attachments.fileSizeLimit,
-        jsonLimit: config.attachments.fileSizeLimit,
-        textLimit: config.attachments.fileSizeLimit,
+        formLimit: config.requestBodyLimit,
+        jsonLimit: config.requestBodyLimit,
+        textLimit: config.requestBodyLimit,
         formidable: {
           maxFileSize: config.attachments.fileSizeLimit,
           allowEmptyFiles: true,
@@ -104,7 +105,20 @@ class FreefeedApp extends Application<DefaultState, AppContext> {
     this.use(koaServerTiming());
 
     if (config.attachments.storage.type === 'fs') {
-      this.use(koaStatic(`${__dirname}/../${config.attachments.storage.rootDir}`));
+      this.use(
+        koaStatic(`${__dirname}/../${config.attachments.storage.rootDir}`, {
+          setHeaders(res, filePath) {
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+
+            const mimeType = mime.lookup(filePath) || 'application/octet-stream';
+
+            if (!config.media.inlineMimeTypes.includes(mimeType)) {
+              res.setHeader('Content-Disposition', 'attachment');
+            }
+          },
+        }),
+      );
     }
 
     this.use(maintenanceCheck);

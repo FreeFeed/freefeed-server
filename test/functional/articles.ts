@@ -410,5 +410,52 @@ describe('Articles API: mutations', () => {
       expect(response, 'to satisfy', { __httpCode: 200, article: { id: article.id } });
       expect(await dbAdapter.getArticleById(article.id), 'to satisfy', { toDelete: false });
     });
+
+    it('should return 409 on repeated undo of article deletion', async () => {
+      const deletion = await performJSONRequest<{ undo: [{ token: string }] }>(
+        'DELETE',
+        `/v4/articles/${article.id}`,
+        undefined,
+        authHeaders(luna),
+      );
+      const [{ token }] = deletion.undo;
+
+      const first = await performJSONRequest(
+        'POST',
+        `/v4/undo/${UNDO_ARTICLE_DELETE}`,
+        { token },
+        authHeaders(luna),
+      );
+      expect(first, 'to satisfy', { __httpCode: 200 });
+
+      const second = await performJSONRequest(
+        'POST',
+        `/v4/undo/${UNDO_ARTICLE_DELETE}`,
+        { token },
+        authHeaders(luna),
+      );
+      expect(second, 'to satisfy', { __httpCode: 409, err: 'The article is already active' });
+    });
+
+    it('should reject article body exceeding 200000 characters', async () => {
+      const response = await performJSONRequest(
+        'POST',
+        '/v4/articles',
+        { digest: 'Too big', body: 'a'.repeat(200_001), tags: [] },
+        authHeaders(luna),
+      );
+      expect(response, 'to satisfy', { __httpCode: 422 });
+    });
+
+    it('should reject article with more than 50 tags', async () => {
+      const tags = Array.from({ length: 51 }, (_, i) => `tag${i}`);
+      const response = await performJSONRequest(
+        'POST',
+        '/v4/articles',
+        { digest: 'Many tags', body: 'Hello', tags },
+        authHeaders(luna),
+      );
+      expect(response, 'to satisfy', { __httpCode: 422 });
+    });
   });
 });

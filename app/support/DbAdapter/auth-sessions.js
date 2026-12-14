@@ -1,5 +1,5 @@
 import { SessionTokenV1 } from '../../models';
-import { ACTIVE } from '../../models/auth-tokens/SessionTokenV1';
+import { ACTIVE, CLOSED } from '../../models/auth-tokens/SessionTokenV1';
 
 import { prepareModelPayload } from './utils';
 
@@ -92,6 +92,17 @@ const authSessionsTrait = (superClass) =>
       );
 
       return rows.map((r) => initObject(r, this));
+    }
+
+    async closeAuthSessions(userId, exceptId = null) {
+      await this.database.raw(
+        `update auth_sessions
+          set status = :closedStatus, updated_at = now()
+          where user_id = :userId
+            and status = :activeStatus
+            and uid is distinct from :exceptId`,
+        { userId, exceptId, activeStatus: ACTIVE, closedStatus: CLOSED },
+      );
     }
 
     async cleanOldAuthSessions(activeTTLDays, inactiveTTLDays) {

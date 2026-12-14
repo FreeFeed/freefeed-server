@@ -52,9 +52,6 @@ export default function (app) {
 export function createRouter() {
   const publicRouter = new Router();
 
-  // unauthenticated routes
-  PasswordsRoute(publicRouter);
-
   publicRouter.use(fixMatchedRouteMiddleware);
 
   // [at least optionally] authenticated routes
@@ -62,6 +59,7 @@ export function createRouter() {
   publicRouter.use(rateLimiterMiddleware);
   publicRouter.use(withAuthToken);
 
+  PasswordsRoute(publicRouter);
   SessionRoute(publicRouter);
 
   AttachmentsRoute(publicRouter);

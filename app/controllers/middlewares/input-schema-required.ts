@@ -27,6 +27,8 @@ export function inputSchemaRequired(schema: ZodType | object): Middleware {
         throw new ValidationException(fromError(result.error).message);
       }
 
+      ctx.request.body = result.data;
+
       await next();
     };
   }

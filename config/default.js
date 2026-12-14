@@ -138,25 +138,8 @@ config.media = {
     'application/pdf',
     'text/plain',
   ],
-  supportedExtensions: [
-    'jpg',
-    'jpeg',
-    'png',
-    'gif',
-    'mp3',
-    'm4a',
-    'ogg',
-    'wav',
-    'txt',
-    'pdf',
-    'doc',
-    'docx',
-    'ppt',
-    'pptx',
-    'xls',
-    'xlsx',
-  ],
 };
+config.requestBodyLimit = 2 * 1024 * 1024; // 2 MB for JSON, form, and text request bodies
 config.attachments = {
   url: defer((cfg) => cfg.media.url),
   storage: defer((cfg) => cfg.media.storage),
@@ -172,6 +155,8 @@ config.attachments = {
     default: 50 * 1024 * 1024, // Must exist
   },
   fileSizeLimit: defer((cfg) => Math.max(...Object.values(cfg.attachments.fileSizeLimitByType))),
+  // Maximum allowed image pixel count (width * height) to prevent decompression bombs
+  maxImagePixels: 100_000_000,
   // Number of user media files in the processing queue
   userMediaProcessingLimit: 5,
   maxCount: 20,
@@ -491,8 +476,12 @@ config.emailVerification = {
   },
 };
 
+config.downloadURL = {
+  allowPrivateIPs: false,
+};
+
 config.rateLimit = {
-  enabled: false,
+  enabled: true,
   allowlist: ['::ffff:127.0.0.1'], // ip addresses or user ids
   anonymous: {
     duration: 'PT1M', // ISO 8601 duration

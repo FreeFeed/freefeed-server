@@ -5,6 +5,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.33.0] - Not released
+
+### Fixed
+- Realtime `subscribe` now rejects non-string channel IDs before joining any
+  rooms and does not report these invalid subscription payloads to Sentry.
+- Enabled request rate limiting by default (`rateLimit.enabled: true`) and moved
+  password reset routes (`/v1/passwords`) behind the rate limiter middleware.
+- Protected `downloadURL` against SSRF by blocking private/loopback/link-local
+  IPs (including across redirects), adding a 15s request timeout, and returning
+  a generic error message on download failures.
+- Capped JSON, form, and text request body sizes to `config.requestBodyLimit`
+  (2 MB by default) instead of the 500 MB attachment upload limit.
+- Added `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
+  and `Content-Disposition: attachment` (for non-inline MIME types) when serving
+  uploaded files from the `fs` storage backend to prevent stored XSS via SVG/HTML uploads.
+- Password reset (`PUT /v1/passwords/:resetPasswordToken`) now closes all active
+  auth sessions of the user. Password change (`PUT /v1/users/updatePassword`)
+  now supports an optional `closeOtherSessions` boolean flag to close all
+  sessions except the current one.
+- Stopped exposing internal `err.message` details (such as SQL errors) to
+  clients on unhandled 500 errors; responses now return `'Internal Server Error'`.
+- Added an image pixel count limit (`config.attachments.maxImagePixels`, 100 MP
+  by default) and ImageMagick resource limits (`memory`, `map`, `disk`, `time`)
+  to prevent decompression bombs from exhausting memory or CPU.
+- `inputSchemaRequired` middleware now replaces `ctx.request.body` with Zod's
+  parsed `result.data` so stripped unknown fields, defaults, and transforms
+  reach controllers.
+- Mitigated user enumeration: unified login error messages for unknown users and
+  wrong passwords, made `POST /v1/passwords` always return `200` regardless of
+  whether the email exists, and hid `invitedBy` in user profiles from anonymous
+  viewers.
+- Handled negative `limit` query parameters gracefully instead of returning 500.
+- Sanitized quotes, backslashes, and control characters (CRLF) in S3
+  `Content-Disposition` filenames.
+- Added pixel count validation before resizing profile pictures and ensured
+  email delivery errors are logged and reported to Sentry instead of silently
+  ignored.
+- Hardened Articles API: added max limits for article body (200k chars) and tags
+  (50), moved tag updates into the versioned `updateArticle` transaction, fixed
+  stale `updatedAt` in `PUT /v2/articles/:id`, returned `409` on repeated
+  `POST /v2/undo/articleDelete`, prevented concurrent `detach` from issuing
+  duplicate undo tokens, kept articles with soft-deleted posts visible in the
+  author's drafts list, and ensured realtime events for such articles still
+  reach the author.
+
 ## [2.32.0] - 2026-11-30
 
 ### Added

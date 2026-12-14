@@ -1012,6 +1012,30 @@ export function addModel(dbAdapter) {
     }
 
     async updateProfilePicture(filePath) {
+      const maxPixels = config.attachments.maxImagePixels ?? 100_000_000;
+      let width = 0;
+      let height = 0;
+
+      try {
+        const { stdout } = await runImageMagick('identify', [
+          '-ping',
+          '-format',
+          '%w %h',
+          `${filePath}[0]`,
+        ]);
+        [width, height] = stdout.trim().split(/\s+/).map(Number);
+      } catch {
+        throw new BadRequestException('Not an image file');
+      }
+
+      if (!width || !height) {
+        throw new BadRequestException('Not an image file');
+      }
+
+      if (width * height > maxPixels) {
+        throw new BadRequestException('Image dimensions are too large');
+      }
+
       const uid = uuidv4();
 
       try {
@@ -1041,7 +1065,7 @@ export function addModel(dbAdapter) {
 
       const tmpPictureFile = join(tmpdir(), `resized-${uuid}-${size}`);
       await runImageMagick('convert', [
-        path,
+        `${path}[0]`,
         '-auto-orient',
         '-resize',
         `${retinaSize}x${retinaSize}^`,

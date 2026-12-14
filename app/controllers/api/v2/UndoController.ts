@@ -69,7 +69,10 @@ export const undo = compose([
         throw new NotFoundException('Article not found');
       }
 
-      await article.activate();
+      if (!(await article.activate())) {
+        throw new ConflictException('The article is already active');
+      }
+
       ctx.body = await fullArticleResponse(user, article);
     } else if (subject === UNDO_ARTICLE_DETACH) {
       const article = await dbAdapter.getArticleById(data.articleId);

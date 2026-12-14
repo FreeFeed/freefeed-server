@@ -213,6 +213,14 @@ async function processImage(
   localFilePath: string,
   isVideoStill = false,
 ): Promise<[VisualPreviews, FilesToUpload]> {
+  const { maxImagePixels } = currentConfig().attachments;
+
+  if (info.width * info.height > maxImagePixels) {
+    throw new ContentTooLargeException(
+      `Image dimensions are too large (${info.width}x${info.height}, max ${maxImagePixels} pixels)`,
+    );
+  }
+
   const previewSizes = getImagePreviewSizes(info);
   const quality = currentConfig().attachments.previews.imagePreviewQuality;
 

@@ -32,10 +32,10 @@ export type ArticleDbRowContent = {
 export type ArticleEditableContent = Pick<ArticleDbRowContent, 'digest' | 'body'>;
 
 export type ArticleUpdateResult =
-  | { status: 'updated'; version: number }
+  | { status: 'updated'; version: number; updatedAt?: Date; tagsChanged?: boolean }
   | { status: 'conflict' }
   | { status: 'not-found' }
-  | { status: 'unchanged' };
+  | { status: 'unchanged'; updatedAt?: Date; tagsChanged?: boolean };
 
 export class Article extends ArticleContent {
   id: UUID;
@@ -65,22 +65,14 @@ export class Article extends ArticleContent {
   ): Promise<ArticleUpdateResult> {
     const previousTitle = this.title;
     const previousDigest = this.digest;
-    const result = await this.dba.updateArticle(this.id, expectedVersion, params);
+    const result = await this.dba.updateArticle(this.id, expectedVersion, params, tags);
 
     if (result.status === 'conflict' || result.status === 'not-found') {
       return result;
     }
 
-    const normalizedTags = tags ? [...new Set(tags.map((tag) => tag.toLowerCase()))] : null;
-    const currentTags = normalizedTags ? await this.getTags() : null;
-    const tagsChanged =
-      normalizedTags !== null &&
-      currentTags !== null &&
-      (currentTags.length !== normalizedTags.length ||
-        currentTags.some((tag, index) => tag !== normalizedTags[index]));
-
-    if (tagsChanged) {
-      await this.setTags(normalizedTags);
+    if (result.updatedAt) {
+      this.updatedAt = result.updatedAt;
     }
 
     if (result.status === 'updated') {
@@ -96,11 +88,13 @@ export class Article extends ArticleContent {
       }
     }
 
-    if (result.status === 'updated' || tagsChanged) {
+    if (result.status === 'updated' || result.tagsChanged) {
       await pubSub.updateArticle(this.id);
     }
 
-    return result;
+    return result.status === 'updated'
+      ? { status: 'updated', version: result.version }
+      : { status: 'unchanged' };
   }
 
   setTags(tags: string[]): Promise<void> {

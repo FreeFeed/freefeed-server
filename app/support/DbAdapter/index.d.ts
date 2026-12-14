@@ -380,6 +380,7 @@ export class DbAdapter {
   ): Promise<Nullable<SessionTokenV1>>;
   deleteAuthSession(id: UUID): Promise<boolean>;
   listAuthSessions(userId: UUID): Promise<SessionTokenV1[]>;
+  closeAuthSessions(userId: UUID, exceptId?: Nullable<UUID>): Promise<void>;
   cleanOldAuthSessions(activeTTLDays: number, inactiveTTLDays: number): Promise<void>;
 
   createEvent(
@@ -541,6 +542,7 @@ export class DbAdapter {
     uid: UUID,
     expectedVersion: number,
     params: ArticleEditableContent,
+    tags?: string[],
   ): Promise<ArticleUpdateResult>;
   setArticlePost(uid: UUID, postId: UUID | null): Promise<boolean>;
   getVisibleArticleIds(

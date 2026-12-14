@@ -129,6 +129,10 @@ export default class PubsubListener {
           throw new EventHandlingError(`List of ${channelType} ids has to be an array`);
         }
 
+        if (channelIds.some((channelId) => typeof channelId !== 'string')) {
+          throw new InvalidSubscriptionError('Channel IDs must be strings');
+        }
+
         const promises = channelIds.map(async (channelId) => {
           const [objId] = channelId.split('?', 2); // channelId may have params after '?'
 
@@ -685,7 +689,8 @@ export default class PubsubListener {
         return;
       }
 
-      const post = article.postId ? await dbAdapter.getPostById(article.postId) : null;
+      const rawPost = article.postId ? await dbAdapter.getPostById(article.postId) : null;
+      const post = rawPost && !(await rawPost.isDeleting()) ? rawPost : null;
       const rooms = [`user:${article.authorId}`];
 
       if (post) {
@@ -701,7 +706,13 @@ export default class PubsubListener {
     };
 
   onArticleDestroy = async ({ articleId, authorId, postId = null, excludeAuthor = false }) => {
-    const post = postId ? await dbAdapter.getPostById(postId) : null;
+    const rawPost = postId ? await dbAdapter.getPostById(postId) : null;
+    const post = rawPost && !(await rawPost.isDeleting()) ? rawPost : null;
+
+    if (!post && excludeAuthor) {
+      return;
+    }
+
     const rooms = [`user:${authorId}`];
 
     if (post) {
@@ -1054,6 +1065,8 @@ class EventHandlingError extends Error {
   }
 }
 
+class InvalidSubscriptionError extends EventHandlingError {}
+
 /**
  * Adds handler for the incoming socket events of given type that
  * properly handles: callback parameter and it's absence, debug logging
@@ -1080,7 +1093,7 @@ const onSocketEvent = (socket, event, handler) =>
         debug(`${debugPrefix}: ${e.message}`);
       }
 
-      if (sentryIsEnabled) {
+      if (sentryIsEnabled && !(e instanceof InvalidSubscriptionError)) {
         Raven.captureException(e, { extra: { err: `PubsubListener ${event} error` } });
       }
 

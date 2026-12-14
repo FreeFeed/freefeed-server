@@ -23,14 +23,16 @@ declare module 'config' {
     media: {
       url: string;
       storage: MediaStorage;
-      supportedExtensions: string[];
+      inlineMimeTypes: string[];
     };
+    requestBodyLimit: number;
     attachments: {
       url: string;
       storage: MediaStorage;
       path: string;
       sharedMediaDir: string | null;
       fileSizeLimit: number;
+      maxImagePixels: number;
       fileSizeLimitByType: {
         image?: number;
         video?: number;
@@ -49,6 +51,9 @@ declare module 'config' {
     };
     maintenance: {
       messageFile: string;
+    };
+    downloadURL: {
+      allowPrivateIPs: boolean;
     };
 
     recaptcha: {

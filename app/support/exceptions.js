@@ -12,20 +12,15 @@ export function reportError(ctx) {
 
     debug(err);
 
-    if (status === 500 && sentryIsEnabled) {
+    if (status >= 500 && sentryIsEnabled) {
       Raven.captureException(err, { req: ctx.request });
     }
 
-    if (
-      ('internalQuery' in err || err.message.includes('when compiling RAW query')) &&
-      process.env.NODE_ENV !== 'test'
-    ) {
-      // looks like postgres err
-      err = { message: 'Database-related internal error' }; // do not expose DB internals
-    }
+    const exposeMessage =
+      status < 500 || err instanceof ServerErrorException || err?.expose === true;
 
     ctx.status = status;
-    ctx.body = { err: err?.message || 'Internal Server Error' };
+    ctx.body = { err: (exposeMessage && err?.message) || 'Internal Server Error' };
   };
 }
 

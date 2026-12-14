@@ -23,10 +23,6 @@ export default class PasswordsController {
 
     users = users.filter((u) => u?.isActive || u?.isResumable);
 
-    if (users.length === 0) {
-      throw new NotFoundException(`Invalid email address or user not found`);
-    }
-
     await Promise.all(
       users.map(async (user) => {
         await user.updateResetPasswordToken();
@@ -54,6 +50,7 @@ export default class PasswordsController {
 
     await user.updatePassword(ctx.request.body.newPassword, ctx.request.body.passwordConfirmation);
     await user.updateResetPasswordToken();
+    await dbAdapter.closeAuthSessions(user.id);
 
     ctx.body = { message: 'Your new password has been saved' };
   }

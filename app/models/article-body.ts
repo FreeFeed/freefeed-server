@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { extractMentions as extractMentionsFromText } from '../support/mentions';
 
-export const articleBodySchema = z.string();
+export const articleBodySchema = z.string().max(200_000);
 
 export type ArticleBody = z.infer<typeof articleBodySchema>;
 
