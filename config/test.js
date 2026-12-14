@@ -36,6 +36,7 @@ export default {
 
   registrationsLimit: { maxCount: 10 },
   rateLimit: { enabled: false },
+  downloadURL: { allowPrivateIPs: true },
 
   userPreferences: {
     defaults: {

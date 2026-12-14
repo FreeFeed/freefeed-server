@@ -50,6 +50,9 @@ declare module 'config' {
     maintenance: {
       messageFile: string;
     };
+    downloadURL: {
+      allowPrivateIPs: boolean;
+    };
 
     recaptcha: {
       enabled: boolean;

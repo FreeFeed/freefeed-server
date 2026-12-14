@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rooms and does not report these invalid subscription payloads to Sentry.
 - Enabled request rate limiting by default (`rateLimit.enabled: true`) and moved
   password reset routes (`/v1/passwords`) behind the rate limiter middleware.
+- Protected `downloadURL` against SSRF by blocking private/loopback/link-local
+  IPs (including across redirects), adding a 15s request timeout, and returning
+  a generic error message on download failures.
 
 ## [2.32.0] - 2026-11-30
 
