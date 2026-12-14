@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Realtime `subscribe` now rejects non-string channel IDs before joining any
   rooms and does not report these invalid subscription payloads to Sentry.
+- Added an image pixel count limit (`config.attachments.maxImagePixels`, 100 MP
+  by default) and ImageMagick resource limits (`memory`, `map`, `disk`, `time`)
+  to prevent decompression bombs from exhausting memory or CPU.
 
 ## [2.32.0] - 2026-11-30
 
