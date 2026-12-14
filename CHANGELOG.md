@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Realtime `subscribe` now rejects non-string channel IDs before joining any
   rooms and does not report these invalid subscription payloads to Sentry.
+- Capped JSON, form, and text request body sizes to `config.requestBodyLimit`
+  (2 MB by default) instead of the 500 MB attachment upload limit.
 
 ## [2.32.0] - 2026-11-30
 

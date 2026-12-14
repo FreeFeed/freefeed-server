@@ -157,6 +157,7 @@ config.media = {
     'xlsx',
   ],
 };
+config.requestBodyLimit = 2 * 1024 * 1024; // 2 MB for JSON, form, and text request bodies
 config.attachments = {
   url: defer((cfg) => cfg.media.url),
   storage: defer((cfg) => cfg.media.storage),

@@ -48,9 +48,9 @@ class FreefeedApp extends Application<DefaultState, AppContext> {
     this.use(
       koaBody({
         multipart: true,
-        formLimit: config.attachments.fileSizeLimit,
-        jsonLimit: config.attachments.fileSizeLimit,
-        textLimit: config.attachments.fileSizeLimit,
+        formLimit: config.requestBodyLimit,
+        jsonLimit: config.requestBodyLimit,
+        textLimit: config.requestBodyLimit,
         formidable: {
           maxFileSize: config.attachments.fileSizeLimit,
           allowEmptyFiles: true,
