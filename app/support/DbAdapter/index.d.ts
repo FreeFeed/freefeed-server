@@ -380,6 +380,7 @@ export class DbAdapter {
   ): Promise<Nullable<SessionTokenV1>>;
   deleteAuthSession(id: UUID): Promise<boolean>;
   listAuthSessions(userId: UUID): Promise<SessionTokenV1[]>;
+  closeAuthSessions(userId: UUID, exceptId?: Nullable<UUID>): Promise<void>;
   cleanOldAuthSessions(activeTTLDays: number, inactiveTTLDays: number): Promise<void>;
 
   createEvent(

@@ -124,12 +124,23 @@ describe('PasswordsController', () => {
       [, token] = m;
     });
 
-    it('should change password using token', async () => {
+    it('should change password using token and close existing sessions', async () => {
+      const loginBefore = await performJSONRequest('POST', `/v1/session`, {
+        username: luna.username,
+        password: 'password',
+      });
+      expect(loginBefore, 'to satisfy', { __httpCode: 200 });
+
       const resp = await performJSONRequest('PUT', `/v1/passwords/${token}`, {
         newPassword,
         passwordConfirmation: newPassword,
       });
       expect(resp, 'to satisfy', { __httpCode: 200 });
+
+      const whoamiAfter = await performJSONRequest('GET', '/v2/users/whoami', null, {
+        Authorization: `Bearer ${loginBefore.authToken}`,
+      });
+      expect(whoamiAfter, 'to satisfy', { __httpCode: 401 });
     });
 
     it('should allow to log in with the new password', async () => {
@@ -171,6 +182,75 @@ describe('PasswordsController', () => {
         passwordConfirmation: newPassword,
       });
       expect(resp1, 'to satisfy', { __httpCode: 404 });
+    });
+  });
+
+  describe('UsersController#updatePassword() session revocation', () => {
+    let luna;
+    let session1Token;
+    let session2Token;
+
+    beforeEach(async () => {
+      await cleanDB($pg_database);
+      luna = await createUserAsync('Luna', 'password');
+
+      const login1 = await performJSONRequest('POST', '/v1/session', {
+        username: luna.username,
+        password: 'password',
+      });
+      const login2 = await performJSONRequest('POST', '/v1/session', {
+        username: luna.username,
+        password: 'password',
+      });
+      session1Token = login1.authToken;
+      session2Token = login2.authToken;
+    });
+
+    it('should keep other sessions active by default', async () => {
+      const resp = await performJSONRequest(
+        'PUT',
+        '/v1/users/updatePassword',
+        {
+          currentPassword: 'password',
+          password: 'password1',
+          passwordConfirmation: 'password1',
+        },
+        { Authorization: `Bearer ${session1Token}` },
+      );
+      expect(resp, 'to satisfy', { __httpCode: 200 });
+
+      const whoami1 = await performJSONRequest('GET', '/v2/users/whoami', null, {
+        Authorization: `Bearer ${session1Token}`,
+      });
+      const whoami2 = await performJSONRequest('GET', '/v2/users/whoami', null, {
+        Authorization: `Bearer ${session2Token}`,
+      });
+      expect(whoami1, 'to satisfy', { __httpCode: 200 });
+      expect(whoami2, 'to satisfy', { __httpCode: 200 });
+    });
+
+    it('should close other sessions when closeOtherSessions is true', async () => {
+      const resp = await performJSONRequest(
+        'PUT',
+        '/v1/users/updatePassword',
+        {
+          currentPassword: 'password',
+          password: 'password1',
+          passwordConfirmation: 'password1',
+          closeOtherSessions: true,
+        },
+        { Authorization: `Bearer ${session1Token}` },
+      );
+      expect(resp, 'to satisfy', { __httpCode: 200 });
+
+      const whoami1 = await performJSONRequest('GET', '/v2/users/whoami', null, {
+        Authorization: `Bearer ${session1Token}`,
+      });
+      const whoami2 = await performJSONRequest('GET', '/v2/users/whoami', null, {
+        Authorization: `Bearer ${session2Token}`,
+      });
+      expect(whoami1, 'to satisfy', { __httpCode: 200 });
+      expect(whoami2, 'to satisfy', { __httpCode: 401 });
     });
   });
 });

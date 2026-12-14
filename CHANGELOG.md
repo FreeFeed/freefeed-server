@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Realtime `subscribe` now rejects non-string channel IDs before joining any
   rooms and does not report these invalid subscription payloads to Sentry.
+- Password reset (`PUT /v1/passwords/:resetPasswordToken`) now closes all active
+  auth sessions of the user. Password change (`PUT /v1/users/updatePassword`)
+  now supports an optional `closeOtherSessions` boolean flag to close all
+  sessions except the current one.
 
 ## [2.32.0] - 2026-11-30
 
