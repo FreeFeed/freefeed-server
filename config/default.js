@@ -155,6 +155,8 @@ config.attachments = {
     default: 50 * 1024 * 1024, // Must exist
   },
   fileSizeLimit: defer((cfg) => Math.max(...Object.values(cfg.attachments.fileSizeLimitByType))),
+  // Maximum allowed image pixel count (width * height) to prevent decompression bombs
+  maxImagePixels: 100_000_000,
   // Number of user media files in the processing queue
   userMediaProcessingLimit: 5,
   maxCount: 20,

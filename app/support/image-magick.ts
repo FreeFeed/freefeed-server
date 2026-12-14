@@ -9,6 +9,13 @@ type Runner = { command: string | null; useMagickCli: boolean };
 
 const debug = createDebug('freefeed:image-magick');
 
+const defaultLimits: SpawnAsyncArgs = [
+  ['-limit', 'memory', '256MiB'],
+  ['-limit', 'map', '512MiB'],
+  ['-limit', 'disk', '1GiB'],
+  ['-limit', 'time', '30'],
+];
+
 let detectedRunner: Promise<Runner> | null = null;
 
 export async function runImageMagick(
@@ -27,7 +34,8 @@ export async function runImageMagick(
   options: SpawnAsyncOptions = {},
 ): Promise<{ stdout: string | Buffer; stderr: string }> {
   const runner = await getRunner();
-  const runnerArgs = runner.useMagickCli ? magickArgs(command, args) : args;
+  const limitedArgs: SpawnAsyncArgs = [...defaultLimits, ...args];
+  const runnerArgs = runner.useMagickCli ? magickArgs(command, limitedArgs) : limitedArgs;
 
   debug('run %s %o', runner.command ?? command, runnerArgs.flat());
   return await spawnAsync(runner.command ?? command, runnerArgs, options);

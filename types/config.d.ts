@@ -32,6 +32,7 @@ declare module 'config' {
       path: string;
       sharedMediaDir: string | null;
       fileSizeLimit: number;
+      maxImagePixels: number;
       fileSizeLimitByType: {
         image?: number;
         video?: number;

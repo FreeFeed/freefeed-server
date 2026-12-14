@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sessions except the current one.
 - Stopped exposing internal `err.message` details (such as SQL errors) to
   clients on unhandled 500 errors; responses now return `'Internal Server Error'`.
+- Added an image pixel count limit (`config.attachments.maxImagePixels`, 100 MP
+  by default) and ImageMagick resource limits (`memory`, `map`, `disk`, `time`)
+  to prevent decompression bombs from exhausting memory or CPU.
 
 ## [2.32.0] - 2026-11-30
 
