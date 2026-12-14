@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Realtime `subscribe` now rejects non-string channel IDs before joining any
   rooms and does not report these invalid subscription payloads to Sentry.
+- Added `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
+  and `Content-Disposition: attachment` (for non-inline MIME types) when serving
+  uploaded files from the `fs` storage backend to prevent stored XSS via SVG/HTML uploads.
 
 ## [2.32.0] - 2026-11-30
 
