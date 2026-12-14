@@ -492,7 +492,7 @@ config.emailVerification = {
 };
 
 config.rateLimit = {
-  enabled: false,
+  enabled: true,
   allowlist: ['::ffff:127.0.0.1'], // ip addresses or user ids
   anonymous: {
     duration: 'PT1M', // ISO 8601 duration
