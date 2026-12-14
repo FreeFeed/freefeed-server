@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Realtime `subscribe` now rejects non-string channel IDs before joining any
   rooms and does not report these invalid subscription payloads to Sentry.
+- `inputSchemaRequired` middleware now replaces `ctx.request.body` with Zod's
+  parsed `result.data` so stripped unknown fields, defaults, and transforms
+  reach controllers.
 
 ## [2.32.0] - 2026-11-30
 
