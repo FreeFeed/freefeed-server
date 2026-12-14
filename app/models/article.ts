@@ -32,7 +32,7 @@ export type ArticleDbRowContent = {
 export type ArticleEditableContent = Pick<ArticleDbRowContent, 'digest' | 'body'>;
 
 export type ArticleUpdateResult =
-  | { status: 'updated'; version: number; updatedAt: Date; tagsChanged?: boolean }
+  | { status: 'updated'; version: number; updatedAt?: Date; tagsChanged?: boolean }
   | { status: 'conflict' }
   | { status: 'not-found' }
   | { status: 'unchanged'; updatedAt?: Date; tagsChanged?: boolean };
@@ -92,7 +92,9 @@ export class Article extends ArticleContent {
       await pubSub.updateArticle(this.id);
     }
 
-    return result;
+    return result.status === 'updated'
+      ? { status: 'updated', version: result.version }
+      : { status: 'unchanged' };
   }
 
   setTags(tags: string[]): Promise<void> {
