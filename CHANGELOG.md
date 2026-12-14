@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Protected `downloadURL` against SSRF by blocking private/loopback/link-local
   IPs (including across redirects), adding a 15s request timeout, and returning
   a generic error message on download failures.
+- Capped JSON, form, and text request body sizes to `config.requestBodyLimit`
+  (2 MB by default) instead of the 500 MB attachment upload limit.
 
 ## [2.32.0] - 2026-11-30
 

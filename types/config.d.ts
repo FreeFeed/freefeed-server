@@ -25,6 +25,7 @@ declare module 'config' {
       storage: MediaStorage;
       supportedExtensions: string[];
     };
+    requestBodyLimit: number;
     attachments: {
       url: string;
       storage: MediaStorage;
