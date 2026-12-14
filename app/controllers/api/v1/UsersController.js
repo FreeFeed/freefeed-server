@@ -741,6 +741,11 @@ export default class UsersController {
       ctx.request.body.password,
       ctx.request.body.passwordConfirmation,
     );
+
+    if (ctx.request.body.closeOtherSessions) {
+      await dbAdapter.closeAuthSessions(ctx.state.user.id, ctx.state.authToken?.id ?? null);
+    }
+
     ctx.body = { message: 'Your password has been changed' };
   }
 

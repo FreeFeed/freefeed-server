@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
   and `Content-Disposition: attachment` (for non-inline MIME types) when serving
   uploaded files from the `fs` storage backend to prevent stored XSS via SVG/HTML uploads.
+- Password reset (`PUT /v1/passwords/:resetPasswordToken`) now closes all active
+  auth sessions of the user. Password change (`PUT /v1/users/updatePassword`)
+  now supports an optional `closeOtherSessions` boolean flag to close all
+  sessions except the current one.
 
 ## [2.32.0] - 2026-11-30
 
