@@ -69,6 +69,28 @@ describe('PasswordsController', () => {
         message: `Password reset link has been sent to the specified address`,
       });
     });
+
+    it('should rate limit password reset requests when rate limiting is enabled', async () => {
+      const origEnabled = config.rateLimit.enabled;
+      const origAllowlist = config.rateLimit.allowlist;
+      const origMaxAll = config.rateLimit.anonymous.maxRequests.all;
+
+      config.rateLimit.enabled = true;
+      config.rateLimit.allowlist = [];
+      config.rateLimit.anonymous.maxRequests.all = 1;
+
+      try {
+        const first = await performJSONRequest('POST', '/v1/passwords', { email: oldEmail });
+        expect(first, 'to satisfy', { __httpCode: 200 });
+
+        const second = await performJSONRequest('POST', '/v1/passwords', { email: oldEmail });
+        expect(second, 'to satisfy', { __httpCode: 429 });
+      } finally {
+        config.rateLimit.enabled = origEnabled;
+        config.rateLimit.allowlist = origAllowlist;
+        config.rateLimit.anonymous.maxRequests.all = origMaxAll;
+      }
+    });
   });
 
   describe('#update()', () => {
