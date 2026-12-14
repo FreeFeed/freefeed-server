@@ -341,7 +341,7 @@ export default class UsersController {
         targetUser.acceptsDirectsFrom(viewer),
         targetUser.getPastUsernames(),
         viewer ? viewer.getHomeFeedIdsSubscribedTo(targetUser) : [],
-        targetUser.getInvitation(),
+        viewer ? targetUser.getInvitation() : null,
       ]);
 
       const users = serUsers.find((u) => u.id === targetUser.id);

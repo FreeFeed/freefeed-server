@@ -25,7 +25,7 @@ export async function authenticateUser(username, clearPassword) {
 
     if (!user || (!user.isActive && !user.isResumable)) {
       return {
-        error: { message: 'We could not find the nickname you provided.' },
+        error: { message: 'Invalid username or password.' },
       };
     }
 
@@ -33,11 +33,7 @@ export async function authenticateUser(username, clearPassword) {
 
     if (!validPwd) {
       return {
-        error: {
-          message: user.isActive
-            ? 'The password you provided does not match the password in our system.'
-            : 'We could not find the nickname you provided.',
-        },
+        error: { message: 'Invalid username or password.' },
       };
     }
 
@@ -54,7 +50,7 @@ export async function authenticateUser(username, clearPassword) {
     return { user };
   } catch {
     return {
-      error: { message: 'We could not find the nickname you provided.' },
+      error: { message: 'Invalid username or password.' },
     };
   }
 }
