@@ -138,24 +138,6 @@ config.media = {
     'application/pdf',
     'text/plain',
   ],
-  supportedExtensions: [
-    'jpg',
-    'jpeg',
-    'png',
-    'gif',
-    'mp3',
-    'm4a',
-    'ogg',
-    'wav',
-    'txt',
-    'pdf',
-    'doc',
-    'docx',
-    'ppt',
-    'pptx',
-    'xls',
-    'xlsx',
-  ],
 };
 config.requestBodyLimit = 2 * 1024 * 1024; // 2 MB for JSON, form, and text request bodies
 config.attachments = {

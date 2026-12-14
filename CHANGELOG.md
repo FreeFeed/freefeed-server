@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a generic error message on download failures.
 - Capped JSON, form, and text request body sizes to `config.requestBodyLimit`
   (2 MB by default) instead of the 500 MB attachment upload limit.
+- Added `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
+  and `Content-Disposition: attachment` (for non-inline MIME types) when serving
+  uploaded files from the `fs` storage backend to prevent stored XSS via SVG/HTML uploads.
 
 ## [2.32.0] - 2026-11-30
 

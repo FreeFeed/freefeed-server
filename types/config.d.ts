@@ -23,7 +23,7 @@ declare module 'config' {
     media: {
       url: string;
       storage: MediaStorage;
-      supportedExtensions: string[];
+      inlineMimeTypes: string[];
     };
     requestBodyLimit: number;
     attachments: {
