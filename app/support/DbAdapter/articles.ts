@@ -175,8 +175,24 @@ const articlesTrait = (superClass: typeof DbAdapter) =>
       uid: UUID,
       expectedVersion: number,
       params: ArticleEditableContent,
+      tags?: string[],
     ): Promise<ArticleUpdateResult> {
       const pool = await this.getSlonik();
+      const normalizedTags = tags ? [...new Set(tags.map((tag) => tag.toLowerCase()))] : null;
+      let tagIds: number[] | null = null;
+
+      if (normalizedTags !== null) {
+        await this.getOrCreateHashtagIdsByNames(normalizedTags);
+        tagIds = (
+          await pool.any(
+            hashtagIdQuery`select h.id
+              from unnest(${sql.array(normalizedTags, 'text')}) with ordinality as t(name, ord)
+              join hashtags h on h.name = t.name
+              order by t.ord`,
+          )
+        ).map(({ id }) => id);
+      }
+
       return pool.transaction(async (trx): Promise<ArticleUpdateResult> => {
         const currentData = await trx.maybeOne(
           articleQuery`select * from articles where uid = ${uid} for update`,
@@ -190,8 +206,49 @@ const articlesTrait = (superClass: typeof DbAdapter) =>
           return { status: 'conflict' };
         }
 
-        if (currentData.digest === params.digest && currentData.body === params.body) {
-          return { status: 'unchanged' };
+        let tagsChanged = false;
+
+        if (normalizedTags !== null && tagIds !== null) {
+          const currentTags = await trx.anyFirst(
+            tagNameQuery`select t.name
+              from article_tags at join hashtags t on t.id = at.tag_id
+              where at.article_id = ${uid}
+              order by at.ord`,
+          );
+          tagsChanged =
+            currentTags.length !== normalizedTags.length ||
+            currentTags.some((tag, index) => tag !== normalizedTags[index]);
+
+          if (tagsChanged) {
+            await trx.query(voidQuery`delete from article_tags where article_id = ${uid}`);
+            await trx.query(
+              voidQuery`delete from hashtag_usages where entity_id = ${uid} and type = ${'article'}`,
+            );
+            await trx.query(
+              voidQuery`insert into article_tags (article_id, tag_id, ord)
+                select ${uid}, tag_id, ord
+                from unnest(${sql.array(tagIds, 'int4')}) with ordinality as t(tag_id, ord)`,
+            );
+            await trx.query(
+              voidQuery`insert into hashtag_usages (entity_id, hashtag_id, type)
+                select ${uid}, tag_id, ${'article'}
+                from unnest(${sql.array(tagIds, 'int4')}) as t(tag_id)`,
+            );
+          }
+        }
+
+        const contentChanged =
+          currentData.digest !== params.digest || currentData.body !== params.body;
+
+        if (!contentChanged) {
+          if (tagsChanged) {
+            const { updated_at: updatedAt } = await trx.one(
+              updatedAtQuery`update articles set updated_at = now() where uid = ${uid} returning updated_at`,
+            );
+            return { status: 'unchanged', tagsChanged: true, updatedAt };
+          }
+
+          return { status: 'unchanged', tagsChanged: false };
         }
 
         const bodyResult = articleBodySchema.safeParse(params.body);
@@ -211,8 +268,8 @@ const articlesTrait = (superClass: typeof DbAdapter) =>
 
         const title = extractTitle(params.body);
 
-        const version = await trx.oneFirst(
-          versionQuery`update articles
+        const { version, updated_at: updatedAt } = await trx.one(
+          versionUpdatedAtQuery`update articles
             set title = ${title},
                 title_tsvector = ${toTSVectorFragment(title)},
                 digest = ${params.digest},
@@ -221,10 +278,10 @@ const articlesTrait = (superClass: typeof DbAdapter) =>
                 version = version + 1,
                 updated_at = now()
             where uid = ${uid} and version = ${expectedVersion}
-            returning version`,
+            returning version, updated_at`,
         );
 
-        return { status: 'updated', version };
+        return { status: 'updated', version, updatedAt, tagsChanged };
       });
     }
 
@@ -249,6 +306,10 @@ const articlesTrait = (superClass: typeof DbAdapter) =>
         }
 
         if (postId === null) {
+          if (article.post_id === null) {
+            return false;
+          }
+
           await trx.query(voidQuery`update articles set post_id = null where uid = ${uid}`);
           return true;
         }
@@ -319,9 +380,11 @@ const articlesTrait = (superClass: typeof DbAdapter) =>
       if (!published) {
         return this.database.getCol<UUID>(
           `select a.uid
-            from articles a join users u on u.uid = a.author_id
+            from articles a
+            join users u on u.uid = a.author_id
+            left join posts p on p.uid = a.post_id
             where not a.to_delete and u.gone_status is null
-              and a.post_id is null and a.author_id = :viewerId
+              and (a.post_id is null or p.to_delete) and a.author_id = :viewerId
               and ${authorFilter} and ${tagFilter}
             order by a.created_at desc, a.uid desc
             limit :limit offset :offset`,
@@ -487,7 +550,9 @@ function articleSummaryFromRow(row: z.infer<typeof articleSummarySchema>): Artic
 }
 
 const versionSchema = z.number().int().positive();
-const versionQuery = sql.type(z.object({ version: versionSchema }));
+const versionUpdatedAtQuery = sql.type(z.object({ version: versionSchema, updated_at: z.date() }));
+const updatedAtQuery = sql.type(z.object({ updated_at: z.date() }));
+const tagNameQuery = sql.type(z.object({ name: z.string() }));
 const articleContentSchema = {
   title: z.string(),
   digest: z.string(),
