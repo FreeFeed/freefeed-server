@@ -491,6 +491,10 @@ config.emailVerification = {
   },
 };
 
+config.downloadURL = {
+  allowPrivateIPs: false,
+};
+
 config.rateLimit = {
   enabled: false,
   allowlist: ['::ffff:127.0.0.1'], // ip addresses or user ids

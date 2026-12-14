@@ -97,6 +97,13 @@ export class Address {
   }
 
   /**
+   * Returns true if address belongs to a private, loopback, link-local, or reserved range
+   */
+  isPrivate() {
+    return privateMasks.some((mask) => mask.contains(this));
+  }
+
+  /**
    * Formats address to string
    */
   toString() {
@@ -189,3 +196,29 @@ export class Address {
 }
 
 const ip4Mask = new Address('::ffff:0:0/96');
+
+const privateMasks = [
+  // IPv4 (automatically mapped to ::ffff:0:0/96)
+  '0.0.0.0/8', // unspecified
+  '10.0.0.0/8', // private
+  '100.64.0.0/10', // CGNAT
+  '127.0.0.0/8', // loopback
+  '169.254.0.0/16', // link-local / cloud metadata
+  '172.16.0.0/12', // private
+  '192.0.0.0/24', // IETF protocol assignments
+  '192.0.2.0/24', // TEST-NET-1
+  '192.168.0.0/16', // private
+  '198.18.0.0/15', // benchmarking
+  '198.51.100.0/24', // TEST-NET-2
+  '203.0.113.0/24', // TEST-NET-3
+  '224.0.0.0/4', // multicast
+  '240.0.0.0/4', // reserved
+  // IPv6
+  '::/128', // unspecified
+  '::1/128', // loopback
+  '100::/64', // discard-only
+  '2001:db8::/32', // documentation
+  'fc00::/7', // unique local address
+  'fe80::/10', // link-local
+  'ff00::/8', // multicast
+].map((cidr) => new Address(cidr));
