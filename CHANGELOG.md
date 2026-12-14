@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wrong passwords, made `POST /v1/passwords` always return `200` regardless of
   whether the email exists, and hid `invitedBy` in user profiles from anonymous
   viewers.
+- Handled negative `limit` query parameters gracefully instead of returning 500.
+- Sanitized quotes, backslashes, and control characters (CRLF) in S3
+  `Content-Disposition` filenames.
+- Added pixel count validation before resizing profile pictures and ensured
+  email delivery errors are logged and reported to Sentry instead of silently
+  ignored.
 
 ## [2.32.0] - 2026-11-30
 

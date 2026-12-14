@@ -4,7 +4,7 @@ export function getQueryParams(query: ParsedUrlQuery) {
   let offset = parseInt(queryParam(query.offset, '0'), 10);
   let limit = parseInt(queryParam(query.limit, '30'), 10);
 
-  if (!isFinite(limit)) {
+  if (!isFinite(limit) || limit < 0) {
     limit = 30;
   } else if (limit > 100) {
     limit = 100;

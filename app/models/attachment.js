@@ -482,12 +482,12 @@ export function addModel(dbAdapter) {
     getContentDisposition(dispositionName) {
       const mimeType = mime.lookup(dispositionName) || 'application/octet-stream';
 
-      // Old browsers (IE8) need ASCII-only fallback filenames
-      // eslint-disable-next-line no-control-regex
-      const fileNameAscii = dispositionName.replace(/[^\x00-\x7F]/g, '_');
+      // Old browsers (IE8) need ASCII-only fallback filenames; strip control chars, quotes, and backslashes
+      const fileNameAscii = dispositionName.replace(/[^\x20-\x7E]|["\\]/g, '_');
 
       // Modern browsers support UTF-8 filenames
-      const fileNameUtf8 = encodeURIComponent(dispositionName);
+      // eslint-disable-next-line no-control-regex
+      const fileNameUtf8 = encodeURIComponent(dispositionName.replace(/[\x00-\x1F\x7F]/g, '_'));
 
       const disposition = currentConfig().media.inlineMimeTypes.includes(mimeType)
         ? 'inline'
