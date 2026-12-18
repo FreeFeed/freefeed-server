@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.33.0] - Not released
 
+### Fixed
+- Fixed several search query filtering bugs: scoped text, author (`by:`/`author:`),
+  and date operators now apply consistently across posts, comments, and articles;
+  posts whose only comments are deleted, hidden, or from banned authors remain
+  searchable by post body; account-only queries (`in-users:`/`in-accounts:`) no
+  longer return all posts; `in-my:discussions` no longer overrides other feed
+  filters; negative attachment (`-has:`) and comment like (`-cliked-by:`) filters
+  now include posts without attachments and comments without likes; and multiple
+  `clikes:`/`cliked-by:` conditions in one query are properly scoped to comments.
+
 ## [2.32.1] - 2026-12-14
 
 ### Fixed
