@@ -152,5 +152,10 @@ describe('Search by counters', () => {
       const postIds = await dbAdapter.search('clikes:>=3 clikes:<=5');
       expect(postIds, 'to equal', [posts[2].id]);
     });
+
+    it('should ignore comment like counters scoped outside comments', async () => {
+      const postIds = await dbAdapter.search('in-body: Post 0 clikes:>=1 clikes:<=5');
+      expect(postIds, 'to equal', [posts[0].id]);
+    });
   });
 });

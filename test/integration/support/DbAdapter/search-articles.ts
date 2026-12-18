@@ -3,7 +3,7 @@ import unexpected from 'unexpected';
 
 import { dbAdapter } from '../../../../app/models';
 import cleanDB from '../../../dbCleaner';
-import { createPost } from '../../helpers/posts-and-comments';
+import { createComment, createPost } from '../../helpers/posts-and-comments';
 import { createUser } from '../../helpers/users';
 
 const expect = unexpected.clone();
@@ -46,6 +46,26 @@ describe('Search articles', () => {
 
     expect(await dbAdapter.search('has:article'), 'to equal', [articlePost.id]);
     expect(await dbAdapter.search('-has:article'), 'to equal', [regularPost.id]);
+  });
+
+  it('should apply comment authorship to article matches and exclude articles from negative combined has filters', async () => {
+    const luna = await createUser('luna');
+    const alice = await createUser('alice');
+    const article = await dbAdapter.createArticle({
+      author_id: luna.id,
+      digest: 'Pulsar digest',
+      body: '# Pulsar article',
+    });
+    const articlePost = await createPost(luna, 'Announcement');
+    const regularPost = await createPost(luna, 'Regular post');
+    await article.setPost(articlePost.id);
+
+    expect(await dbAdapter.search('pulsar in-comments: author:alice'), 'to be empty');
+    await createComment(alice, articlePost, 'Alice comment');
+    expect(await dbAdapter.search('pulsar in-comments: author:alice'), 'to equal', [
+      articlePost.id,
+    ]);
+    expect(await dbAdapter.search('-has:images,article'), 'to equal', [regularPost.id]);
   });
 
   it('should not search a deleting article', async () => {
