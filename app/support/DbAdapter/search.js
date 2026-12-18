@@ -51,17 +51,20 @@ const searchTrait = (superClass) =>
         throw new Error(`Please sign in to use 'in-my:' filter`);
       }
 
-      let hasPostTokens = false;
-      let hasCommentTokens = false;
+      let hasContentTokens = false;
+      let hasAccountTokens = false;
       walkWithScope(parsedQuery, (token, currentScope) => {
-        if (currentScope & IN_POSTS) {
-          hasPostTokens = true;
-        }
-
-        if (currentScope & IN_COMMENTS) {
-          hasCommentTokens = true;
-        }
+        hasContentTokens ||= token instanceof Condition || Boolean(currentScope & IN_CONTENT);
+        hasAccountTokens ||= Boolean(currentScope & IN_ACCOUNTS);
       });
+
+      if (
+        !hasContentTokens &&
+        (hasAccountTokens ||
+          parsedQuery.some((t) => t instanceof ScopeStart && t.scope === IN_ACCOUNTS))
+      ) {
+        return [];
+      }
 
       // Map from username to User/Group object (or null)
       const accountsMap = await this._getAccountsUsedInQuery(parsedQuery, viewerId);
@@ -84,17 +87,13 @@ const searchTrait = (superClass) =>
       const commentTextAuthors = namesToIds(getAuthorNames(parsedQuery, commentsOnly), accountsMap);
 
       // Post author filter (the 'from:' filter)
-      let postAuthors = namesToIds(getPostAuthorNames(parsedQuery), accountsMap);
+      const postAuthors = namesToIds(getPostAuthorNames(parsedQuery), accountsMap);
 
       // Date
-      const postsContentDateSQL = andJoin([
-        contendDateSQL(parsedQuery, 'p.created_at', allContent),
-        contendDateSQL(parsedQuery, 'p.created_at', postsOnly),
-      ]);
-      const commentsContentDateSQL = andJoin([
-        contendDateSQL(parsedQuery, 'c.created_at', allContent),
-        contendDateSQL(parsedQuery, 'c.created_at', commentsOnly),
-      ]);
+      const commonPostsDateSQL = contentDateSQL(parsedQuery, 'p.created_at', allContent);
+      const commonCommentsDateSQL = contentDateSQL(parsedQuery, 'c.created_at', allContent);
+      const postsOnlyDateSQL = contentDateSQL(parsedQuery, 'p.created_at', postsOnly);
+      const commentsOnlyDateSQL = contentDateSQL(parsedQuery, 'c.created_at', commentsOnly);
 
       const postsDateSQL = postDateFilterSQL(parsedQuery, 'p.created_at');
 
@@ -115,123 +114,102 @@ const searchTrait = (superClass) =>
       ]);
       const usePostCountersTable = isNonTrivialSQL(postCountersSQL);
 
-      const commentCountersSQL = countersFiltersSQL(parsedQuery, 'clikes', 'cc.likes_count');
+      const commentCountersSQL = countersFiltersSQL(
+        parsedQuery,
+        'clikes',
+        'cc.likes_count',
+        (scope) => scope & IN_COMMENTS,
+      );
       const useCommentCountersTable = isNonTrivialSQL(commentCountersSQL);
 
       // Posts elements
 
       // Posts feeds
       const postsFeedIdsLists = await this._getFeedIdsLists(parsedQuery, accountsMap);
-      let postsFeedsSQL = andJoin(
-        postsFeedIdsLists.map((list) => sqlIntarrayIn('p.feed_ids', list)),
+      const postsFeedsSQL = andJoin(
+        postsFeedIdsLists.map(({ list, discussions }) => {
+          const feedSQL = sqlIntarrayIn('p.feed_ids', list);
+
+          if (!discussions) {
+            return feedSQL;
+          }
+
+          return list.inclusive
+            ? orJoin([feedSQL, pgFormat('p.user_id=%L', viewerId)])
+            : andJoin([feedSQL, pgFormat('p.user_id<>%L', viewerId)]);
+        }),
       );
 
       // Privacy restrictions for posts
       const postsRestrictionsSQL = await this.postsVisibilitySQL(viewerId);
 
-      // Special case: in-my:discussions
-      //
-      // The in-my:discussions filter is effectively a "commented-by:me | liked-by:me |
-      // posts-from:me". But the first two parts are feeds and the last is an authorship, so we can
-      // not express this in one simple form and must process the "| posts-from:me" part separately.
-      const orPostsFromMe = orPostsFromMeState(parsedQuery);
-
-      if (orPostsFromMe !== null) {
-        if (orPostsFromMe) {
-          postsFeedsSQL = orJoin([postsFeedsSQL, pgFormat('p.user_id=%L', viewerId)]);
-        } else {
-          postAuthors = List.intersection(postAuthors, new List([viewerId], false));
-        }
-      }
-
-      // Comments elements
-
-      // CLiked-by
-      const cLikesSQL = getClikesAuthorsSQL(parsedQuery, 'cl.user_id', accountsMap);
-      const useCLikesTable = isNonTrivialSQL(cLikesSQL);
-
-      // Privacy restrictions for comments
-      let commentsRestrictionSQL = 'true';
-
-      if (hasCommentTokens) {
-        const notBannedSQLFabric = await this.notBannedActionsSQLFabric(viewerId);
-        commentsRestrictionSQL = orJoin([
-          'c.id is null',
-          andJoin([
-            'not c.to_delete',
-            pgFormat('c.hide_type=%L', Comment.VISIBLE),
-            notBannedSQLFabric('c'),
-          ]),
-        ]);
-      }
-
       /**
-       * Text queries:
+       * Text, author, and date conditions scoped to all content are evaluated in each UNION
+       * branch against that branch's content. Conditions scoped only to posts or comments are
+       * shared filters, so every branch enforces them against the corresponding content.
        *
-       * The text query logic is the following:
-       *
-       *     (p.body_tsvector @@ commonQuery OR c.body_tsvector @@ commonQuery
-       *       OR article_tsvectors @@ commonQuery)
-       *     AND p.body_tsvector @@ postsOnlyQuery
-       *     AND c.body_tsvector @@ commentsOnlyQuery
-       *
-       * PostgreSQL is not very good at optimizing in such cases, so we replace
-       * OR with separate queries combined using UNION:
-       *
-       *     p.body_tsvector @@ commonQuery
-       *     AND p.body_tsvector @@ postsOnlyQuery
-       *     AND c.body_tsvector @@ commentsOnlyQuery
-       *       UNION
-       *     c.body_tsvector @@ commonQuery
-       *     AND p.body_tsvector @@ postsOnlyQuery
-       *     AND c.body_tsvector @@ commentsOnlyQuery
-       *       UNION
-       *     article_tsvectors @@ commonQuery
-       *     AND p.body_tsvector @@ postsOnlyQuery
-       *     AND c.body_tsvector @@ commentsOnlyQuery
+       * When an all-content condition exists, separate UNION branches let PostgreSQL optimize
+       * the post body, comment body, and article text matches independently.
        */
 
-      const postsPartTextSQL = andJoin([
+      const postsPartSQL = andJoin([
         commonTextQuery && `p.body_tsvector @@ ${commonTextQuery}`,
-        postsOnlyTextQuery && `p.body_tsvector @@ ${postsOnlyTextQuery}`,
-        commentsOnlyTextQuery && `c.body_tsvector @@ ${commentsOnlyTextQuery}`,
+        commonTextAuthors && sqlIn('p.user_id', commonTextAuthors),
+        commonPostsDateSQL,
       ]);
 
-      const commentsPartTextSQL = andJoin([
+      const commentsPartSQL = andJoin([
         commonTextQuery && `c.body_tsvector @@ ${commonTextQuery}`,
-        postsOnlyTextQuery && `p.body_tsvector @@ ${postsOnlyTextQuery}`,
-        commentsOnlyTextQuery && `c.body_tsvector @@ ${commentsOnlyTextQuery}`,
+        commonTextAuthors && sqlIn('c.user_id', commonTextAuthors),
+        commonCommentsDateSQL,
       ]);
 
-      const articlesPartTextSQL = andJoin([
+      const articlesPartSQL = andJoin([
         commonTextQuery &&
           orJoin([
             `ar.title_tsvector @@ ${commonTextQuery}`,
             `ar.digest_tsvector @@ ${commonTextQuery}`,
           ]),
-        postsOnlyTextQuery && `p.body_tsvector @@ ${postsOnlyTextQuery}`,
-        commentsOnlyTextQuery && `c.body_tsvector @@ ${commentsOnlyTextQuery}`,
+        commonTextAuthors && sqlIn('p.user_id', commonTextAuthors),
+        commonPostsDateSQL,
       ]);
 
       // Authors
-      const postTextsAuthorsSQL = andJoin([
-        commonTextAuthors && sqlIn('p.user_id', commonTextAuthors),
-        postTextAuthors && sqlIn('p.user_id', postTextAuthors),
-      ]);
-
-      const commentTextsAuthorsSQL = andJoin([
-        commonTextAuthors && sqlIn('c.user_id', commonTextAuthors),
-        commentTextAuthors && sqlIn('c.user_id', commentTextAuthors),
-      ]);
+      const postsOnlyAuthorsSQL = postTextAuthors && sqlIn('p.user_id', postTextAuthors);
+      const commentsOnlyAuthorsSQL = commentTextAuthors && sqlIn('c.user_id', commentTextAuthors);
 
       const postsAuthorsFilterSQL = andJoin([postAuthors && sqlIn('p.user_id', postAuthors)]);
 
-      // Building the full query
+      const hasCommonContentCondition = postsPartSQL !== 'true' || commentsPartSQL !== 'true';
+
+      // Comments elements
+      const cLikesSQL = getClikesAuthorsSQL(parsedQuery, 'cl.user_id', accountsMap);
+      const useCLikesTable = isNonTrivialSQL(cLikesSQL);
+      const useCommentsTable =
+        hasCommonContentCondition ||
+        Boolean(commentsOnlyTextQuery) ||
+        isNonTrivialSQL(commentsOnlyAuthorsSQL) ||
+        isNonTrivialSQL(commentsOnlyDateSQL) ||
+        useCLikesTable ||
+        useCommentCountersTable;
+
+      // Apply comment visibility restrictions in the join so posts with no visible comments remain.
+      let commentsRestrictionSQL = 'true';
+
+      if (useCommentsTable) {
+        const notBannedSQLFabric = await this.notBannedActionsSQLFabric(viewerId);
+        commentsRestrictionSQL = andJoin([
+          'not c.to_delete',
+          pgFormat('c.hide_type=%L', Comment.VISIBLE),
+          notBannedSQLFabric('c'),
+        ]);
+      }
 
       const fromSQL = joinLines([
         `from posts p`,
         `join users u on p.user_id = u.uid`,
-        hasCommentTokens && `left join comments c on c.post_id = p.uid`,
+        useCommentsTable &&
+          `left join comments c on ${andJoin(['c.post_id = p.uid', commentsRestrictionSQL])}`,
         useCLikesTable && `left join comment_likes cl on cl.comment_id = c.id`,
         useFilesTable && `left join attachments att on att.post_id = p.uid`,
         useArticlesTable && `left join articles ar on ar.post_id = p.uid and not ar.to_delete`,
@@ -242,17 +220,22 @@ const searchTrait = (superClass) =>
       const commonWhereSQL = andJoin([
         postsAuthorsFilterSQL,
         postsDateSQL,
+        postsOnlyTextQuery && `p.body_tsvector @@ ${postsOnlyTextQuery}`,
+        commentsOnlyTextQuery && `c.body_tsvector @@ ${commentsOnlyTextQuery}`,
+        postsOnlyAuthorsSQL,
+        commentsOnlyAuthorsSQL,
+        postsOnlyDateSQL,
+        commentsOnlyDateSQL,
         postsRestrictionsSQL,
-        commentsRestrictionSQL,
         postCountersSQL,
         commentCountersSQL,
         postsPrivacySQL,
       ]);
 
       const [postsPartQuery, commentsPartQuery, articlesPartQuery] = [
-        andJoin([postsPartTextSQL, postTextsAuthorsSQL, postsContentDateSQL]),
-        andJoin([commentsPartTextSQL, commentTextsAuthorsSQL, commentsContentDateSQL]),
-        andJoin([articlesPartTextSQL, postTextsAuthorsSQL, postsContentDateSQL]),
+        postsPartSQL,
+        commentsPartSQL,
+        articlesPartSQL,
       ].map((partSQL) =>
         // The selecting query is almost the same for both UNION's members, the
         // difference is only in the partSQL condition
@@ -276,11 +259,9 @@ const searchTrait = (superClass) =>
           `with posts as materialized (select * from posts p where ${postsFeedsSQL})`,
 
         joinLines(
-          [
-            (hasPostTokens || !hasCommentTokens) && postsPartQuery,
-            hasCommentTokens && commentsPartQuery,
-            commonTextQuery && articlesPartQuery,
-          ],
+          hasCommonContentCondition
+            ? [postsPartQuery, commentsPartQuery, commonTextQuery && articlesPartQuery]
+            : [postsPartQuery],
           'union',
         ),
         `order by date desc, id desc limit ${+limit} offset ${+offset}`,
@@ -467,7 +448,7 @@ const searchTrait = (superClass) =>
      *
      * @param {Token[]} tokens
      * @param {Object} accountsMap
-     * @returns {Promise<List<number>[]>}
+     * @returns {Promise<{list: List<number>, discussions: boolean}[]>}
      */
     async _getFeedIdsLists(tokens, accountsMap) {
       const condToFeedNames = {
@@ -475,8 +456,7 @@ const searchTrait = (superClass) =>
         'commented-by': 'Comments',
         'liked-by': 'Likes',
       };
-      // For gone users only the Comments feed is available (comments aren't
-      // deleted when user gone)
+      // For gone users only the Comments feed is available (comments aren't deleted when user gone).
       const goneUsersFeeds = ['Comments'];
       const myFeedNames = ['saves', 'directs', 'discussions', 'friends'];
 
@@ -498,7 +478,7 @@ const searchTrait = (superClass) =>
                 .map((u) => u.id);
 
               const feedIntIds = await this.getUsersNamedFeedsIntIds(userIds, [feedName]);
-              return new List(feedIntIds, !t.exclude);
+              return { list: new List(feedIntIds, !t.exclude), discussions: false };
             }
 
             if (t.condition === 'to') {
@@ -518,14 +498,15 @@ const searchTrait = (superClass) =>
                   this.getUsersNamedFeedsIntIds(groupIds, ['Posts']),
                 ])
               ).flat();
-              return new List(feedIntIds, !t.exclude);
+              return { list: new List(feedIntIds, !t.exclude), discussions: false };
             }
 
             // in-my:
             const currentUser = accountsMap['me'];
+            const names = uniq(t.args).map((n) => (/s$/i.test(n) ? n : `${n}s`));
+            const discussions = names.includes('discussions');
             const feedIntIds = await Promise.all(
-              uniq(t.args)
-                .map((n) => (/s$/i.test(n) ? n : `${n}s`))
+              names
                 .filter((n) => myFeedNames.includes(n))
                 .map(async (name) => {
                   switch (name) {
@@ -551,7 +532,7 @@ const searchTrait = (superClass) =>
                   return [];
                 }),
             );
-            return new List(feedIntIds, !t.exclude);
+            return { list: new List(feedIntIds, !t.exclude), discussions };
           }),
       );
     }
@@ -651,8 +632,10 @@ function getClikesAuthorsSQL(tokens, field, accountsMap) {
     negative = negative.map((n) => accountsMap[n]?.intId).filter(Boolean);
   }
 
-  const positiveAgg = positive && `bool_or(${orJoin(positive.map((id) => `${field} = ${id}`))})`;
-  const negativeAgg = negative && `bool_or(${orJoin(negative.map((id) => `${field} = ${id}`))})`;
+  const positiveAgg =
+    positive && `coalesce(bool_or(${orJoin(positive.map((id) => `${field} = ${id}`))}), false)`;
+  const negativeAgg =
+    negative && `coalesce(bool_or(${orJoin(negative.map((id) => `${field} = ${id}`))}), false)`;
   return andJoin([positiveAgg && positiveAgg, negativeAgg && sqlNot(negativeAgg)]);
 }
 
@@ -668,13 +651,10 @@ function postDateFilterSQL(tokens, field) {
   return andJoin(result);
 }
 
-function contendDateSQL(tokens, field, scopeFilter) {
+function contentDateSQL(tokens, field, scopeFilter) {
   const result = [];
   walkWithScope(tokens, (token, currentScope) => {
-    if (
-      (isCondition(token, 'post-date') && scopeFilter(IN_POSTS)) ||
-      (isCondition(token, 'date') && scopeFilter(currentScope))
-    ) {
+    if (isCondition(token, 'date') && scopeFilter(currentScope)) {
       result.push(intervalSQL(token, field));
     }
   });
@@ -721,14 +701,13 @@ function privacySQLCondition(privacyWord, postsTable) {
   return `${postsTable}.is_private`;
 }
 
-function countersFiltersSQL(tokens, condition, field) {
+function countersFiltersSQL(tokens, condition, field, scopeFilter = () => true) {
   const result = [];
-
-  for (const token of tokens) {
+  walkInScope(tokens, scopeFilter, (token) => {
     if (isCondition(token, condition)) {
       result.push(intervalSQL(token, field));
     }
-  }
+  });
 
   return andJoin(result);
 }
@@ -790,10 +769,10 @@ function getHasTypes(tokens) {
 function fileTypesToAggregate(types, attTable) {
   if (commonFileTypes.every((t) => types.includes(t))) {
     // Any type is valid
-    return `bool_or(${attTable}.media_type is not null)`;
+    return `coalesce(bool_or(${attTable}.media_type is not null), false)`;
   }
 
-  return `bool_or(${orJoin(
+  return `coalesce(bool_or(${orJoin(
     types.map((t) => {
       if (t.startsWith('.')) {
         // This is a file extension
@@ -806,7 +785,7 @@ function fileTypesToAggregate(types, attTable) {
       // This is a media type
       return pgFormat(`${attTable}.media_type = %L`, t);
     }),
-  )})`;
+  )}), false)`;
 }
 
 function hasTypesToAggregate(types, attTable, articleTable) {
@@ -823,22 +802,6 @@ function hasTypesFiltersSQL(positiveTypes, negativeTypes, attTable, articleTable
     positiveTypes && hasTypesToAggregate(positiveTypes, attTable, articleTable),
     negativeTypes && sqlNot(hasTypesToAggregate(negativeTypes, attTable, articleTable)),
   ]);
-}
-
-/**
- * @param {Token[]} tokens
- * @returns {boolean|null} null if not found, true if "OR from:me", false if
- * "AND NOT from:me"
- */
-function orPostsFromMeState(tokens) {
-  for (const token of tokens) {
-    if (isCondition(token, 'in-my') && token.args.some((a) => /discussion/.test(a))) {
-      // ! (| posts-from:me) === & (!posts-from:me)
-      return !token.exclude;
-    }
-  }
-
-  return null;
 }
 
 function namesToIds(list, accountsMap) {
