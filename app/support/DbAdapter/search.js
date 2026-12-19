@@ -558,15 +558,15 @@ function walkWithScope(tokens, action) {
   }
 }
 
-function walkInScope(tokens, scopeFilter, action) {
+export function walkInScope(tokens, scopeFilter, action) {
   walkWithScope(tokens, (token, currentScope) => scopeFilter(currentScope) && action(token));
 }
 
-function isCondition(token, condition) {
+export function isCondition(token, condition) {
   return token instanceof Condition && token.condition === condition;
 }
 
-function getTSQuery(tokens, scopeFilter) {
+export function getTSQuery(tokens, scopeFilter) {
   const result = [];
 
   walkInScope(tokens, scopeFilter, (token) => {
@@ -582,7 +582,7 @@ function getTSQuery(tokens, scopeFilter) {
   return result.length > 1 ? `(${result.join(' && ')})` : result.join(' && ');
 }
 
-function getAuthorNames(tokens, scopeFilter) {
+export function getAuthorNames(tokens, scopeFilter) {
   let result = List.everything();
 
   walkInScope(tokens, scopeFilter, (token) => {
@@ -651,7 +651,7 @@ function postDateFilterSQL(tokens, field) {
   return andJoin(result);
 }
 
-function contentDateSQL(tokens, field, scopeFilter) {
+export function contentDateSQL(tokens, field, scopeFilter) {
   const result = [];
   walkWithScope(tokens, (token, currentScope) => {
     if (isCondition(token, 'date') && scopeFilter(currentScope)) {
@@ -701,7 +701,7 @@ function privacySQLCondition(privacyWord, postsTable) {
   return `${postsTable}.is_private`;
 }
 
-function countersFiltersSQL(tokens, condition, field, scopeFilter = () => true) {
+export function countersFiltersSQL(tokens, condition, field, scopeFilter = () => true) {
   const result = [];
   walkInScope(tokens, scopeFilter, (token) => {
     if (isCondition(token, condition)) {
@@ -804,15 +804,15 @@ function hasTypesFiltersSQL(positiveTypes, negativeTypes, attTable, articleTable
   ]);
 }
 
-function namesToIds(list, accountsMap) {
+export function namesToIds(list, accountsMap) {
   list.items = list.items.map((name) => accountsMap[name] && accountsMap[name].id).filter(Boolean);
   return list;
 }
 
-function isNonTrivialSQL(sql) {
+export function isNonTrivialSQL(sql) {
   return sql && sql !== 'true' && sql !== 'false';
 }
 
-function joinLines(textLines, joiner = '') {
+export function joinLines(textLines, joiner = '') {
   return textLines.filter(Boolean).join(joiner ? `\n${joiner}\n` : '\n');
 }

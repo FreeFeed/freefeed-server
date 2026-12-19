@@ -248,4 +248,229 @@ describe('SearchController', () => {
       });
     });
   });
+
+  describe('Search highlighting', () => {
+    let luna;
+    let mars;
+    let venus;
+
+    before(async () => {
+      await cleanDB($pg_database);
+      [luna, mars, venus] = await funcTestHelper.createTestUsers(['luna', 'mars', 'venus']);
+    });
+
+    function expectHighlightedText(text, ranges, expected) {
+      expect(ranges, 'to have length', 1);
+      const [[start, end]] = ranges;
+      expect([start, end], 'to equal', [
+        text.indexOf(expected),
+        text.indexOf(expected) + expected.length,
+      ]);
+      expect(text.slice(start, end), 'to equal', expected);
+    }
+
+    async function fetchPostWithQuery(postId, query, viewer = luna) {
+      const response = await funcTestHelper.performRequest(
+        `/v2/posts/${postId}?maxComments=all&qs=${encodeURIComponent(query)}`,
+        { headers: funcTestHelper.authHeaders(viewer) },
+      );
+      expect(response.status, 'to equal', 200);
+      return await response.json();
+    }
+
+    function createCommentsSequentially(author, postId, bodies) {
+      return bodies.reduce(async (accPromise, body) => {
+        const acc = await accPromise;
+        acc.push(await funcTestHelper.justCreateComment(author, postId, body));
+        return acc;
+      }, Promise.resolve([]));
+    }
+
+    it('returns exact ranges for matching post, comment, and linked article text', async () => {
+      const postBody = '🐱 Post quasar';
+      const commentBody = 'Comment quasar';
+      const articleTitle = 'Title quasar';
+      const articleDigest = 'Digest quasar';
+      const post = await funcTestHelper.justCreatePost(luna, postBody);
+      const comment = await funcTestHelper.justCreateComment(mars, post.id, commentBody);
+      const article = await dbAdapter.createArticle({
+        author_id: luna.user.id,
+        digest: articleDigest,
+        body: `# ${articleTitle}`,
+      });
+      await article.setPost(post.id);
+
+      const result = await funcTestHelper.performSearch(mars, 'quasar');
+      const highlights = result.searchHighlights;
+
+      expect(highlights.posts[post.id].body, 'to have length', 1);
+      expectHighlightedText(postBody, highlights.posts[post.id].body, 'quasar');
+      expect(highlights.comments[comment.id].body, 'to have length', 1);
+      expectHighlightedText(commentBody, highlights.comments[comment.id].body, 'quasar');
+      expect(highlights.articles[article.id].title, 'to have length', 1);
+      expectHighlightedText(articleTitle, highlights.articles[article.id].title, 'quasar');
+      expect(highlights.articles[article.id].digest, 'to have length', 1);
+      expectHighlightedText(articleDigest, highlights.articles[article.id].digest, 'quasar');
+    });
+
+    it('counts matching folded comments', async () => {
+      const post = await funcTestHelper.justCreatePost(luna, 'Folded thread');
+
+      await createCommentsSequentially(mars, post.id, [
+        'visible intro',
+        'foldedmatch one',
+        'folded unrelated',
+        'foldedmatch two',
+        'visible outro',
+      ]);
+
+      const result = await funcTestHelper.performSearch(luna, 'foldedmatch');
+      const matchingPost = result.posts.find(({ id }) => id === post.id);
+      expect(matchingPost.omittedComments, 'to equal', 3);
+      expect(result.searchHighlights.posts[post.id].omittedMatchedComments, 'to equal', 2);
+    });
+
+    it('omits highlights for post-only filters and empty queries', async () => {
+      await funcTestHelper.justCreatePost(luna, 'filter target');
+
+      const filtered = await funcTestHelper.performSearch(mars, 'from:luna');
+      expect(filtered, 'not to have property', 'searchHighlights');
+      const empty = await funcTestHelper.performSearch(mars, '');
+      expect(empty, 'not to have property', 'searchHighlights');
+    });
+
+    it('returns post and all comment highlights when comments are unfolded', async () => {
+      const postBody = 'Post unfoldword';
+      const post = await funcTestHelper.justCreatePost(luna, postBody);
+      const comments = await Promise.all(
+        Array.from({ length: 5 }, (_, index) =>
+          funcTestHelper.justCreateComment(mars, post.id, `unfoldword ${index}`),
+        ),
+      );
+
+      const result = await fetchPostWithQuery(post.id, 'unfoldword');
+      const highlights = result.searchHighlights;
+      expectHighlightedText(postBody, highlights.posts[post.id].body, 'unfoldword');
+
+      for (const comment of comments) {
+        expectHighlightedText(comment.body, highlights.comments[comment.id].body, 'unfoldword');
+      }
+
+      expect(Object.keys(highlights.comments), 'to have length', 5);
+    });
+
+    it('marks comments selected by non-text search operators', async () => {
+      const post = await funcTestHelper.justCreatePost(luna, 'No matching text');
+      const likedComment = await funcTestHelper.justCreateComment(
+        mars,
+        post.id,
+        'liked without query',
+      );
+      const authoredComment = await funcTestHelper.justCreateComment(
+        mars,
+        post.id,
+        'authored without query',
+      );
+      await funcTestHelper.justLikeComment(likedComment, mars);
+
+      const likedResult = await fetchPostWithQuery(post.id, 'cliked-by:mars');
+      expect(likedResult.searchHighlights.comments[likedComment.id], 'to equal', {});
+      expect(likedResult.searchHighlights.comments, 'not to have property', authoredComment.id);
+
+      const authoredResult = await fetchPostWithQuery(post.id, 'in-comments: author:mars');
+      expect(authoredResult.searchHighlights.comments[likedComment.id], 'to equal', {});
+      expect(authoredResult.searchHighlights.comments[authoredComment.id], 'to equal', {});
+    });
+
+    it('keeps post loading successful when qs is restricted or too complex', async () => {
+      const post = await funcTestHelper.justCreatePost(luna, 'Normal post payload');
+      const restricted = await fetchPostWithQuery(post.id, 'Normal in-my:saves', null);
+      expect(restricted.posts.id, 'to equal', post.id);
+      expect(restricted, 'not to have property', 'searchHighlights');
+
+      const tooComplex = Array(100).fill('Normal').join(' ');
+      const complex = await fetchPostWithQuery(post.id, tooComplex);
+      expect(complex.posts.id, 'to equal', post.id);
+      expect(complex, 'not to have property', 'searchHighlights');
+    });
+
+    it('returns highlights on visible threads when viewer is blocked by another user', async () => {
+      const postBody = 'Post blockedviewer';
+      const post = await funcTestHelper.justCreatePost(luna, postBody);
+      const comments = await createCommentsSequentially(luna, post.id, [
+        'Visible blockedviewer',
+        'Folded blockedviewer one',
+        'Folded unrelated',
+        'Folded blockedviewer two',
+        'Tail unrelated',
+      ]);
+
+      await funcTestHelper.banUser(venus, mars);
+
+      try {
+        const searchResult = await funcTestHelper.performSearch(mars, 'blockedviewer');
+        expectHighlightedText(
+          postBody,
+          searchResult.searchHighlights.posts[post.id].body,
+          'blockedviewer',
+        );
+        expect(searchResult.searchHighlights.posts[post.id].omittedMatchedComments, 'to equal', 2);
+        expectHighlightedText(
+          comments[0].body,
+          searchResult.searchHighlights.comments[comments[0].id].body,
+          'blockedviewer',
+        );
+
+        const postResult = await fetchPostWithQuery(post.id, 'blockedviewer', mars);
+        expectHighlightedText(
+          postBody,
+          postResult.searchHighlights.posts[post.id].body,
+          'blockedviewer',
+        );
+        expect(Object.keys(postResult.searchHighlights.comments), 'to have length', 3);
+      } finally {
+        await funcTestHelper.unbanUser(venus, mars);
+      }
+    });
+
+    it('does not disclose hidden comment likes from banned users via cliked-by or clikes', async () => {
+      const post = await funcTestHelper.justCreatePost(luna, 'Hidden likes thread');
+      const comments = await createCommentsSequentially(luna, post.id, [
+        'probe visible',
+        'folded hidden like',
+        'folded plain one',
+        'folded plain two',
+        'visible tail',
+      ]);
+
+      await funcTestHelper.justLikeComment(comments[0], mars);
+      await funcTestHelper.justLikeComment(comments[1], mars);
+      await funcTestHelper.banUser(venus, mars);
+
+      try {
+        const byLiker = await fetchPostWithQuery(post.id, 'cliked-by:mars', venus);
+        expect(byLiker, 'not to have property', 'searchHighlights');
+
+        const byCount = await fetchPostWithQuery(post.id, 'clikes:>0', venus);
+        expect(byCount, 'not to have property', 'searchHighlights');
+
+        const negatedLiker = await fetchPostWithQuery(post.id, 'probe -cliked-by:mars', venus);
+        expectHighlightedText(
+          comments[0].body,
+          negatedLiker.searchHighlights.comments[comments[0].id].body,
+          'probe',
+        );
+
+        const foldedResp = await funcTestHelper.performRequest(
+          `/v2/posts/${post.id}?qs=${encodeURIComponent('cliked-by:mars')}`,
+          { headers: funcTestHelper.authHeaders(venus) },
+        );
+        expect(foldedResp.status, 'to equal', 200);
+        const foldedData = await foldedResp.json();
+        expect(foldedData, 'not to have property', 'searchHighlights');
+      } finally {
+        await funcTestHelper.unbanUser(venus, mars);
+      }
+    });
+  });
 });

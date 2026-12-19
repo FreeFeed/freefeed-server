@@ -33,6 +33,7 @@ import {
   ArticleSummaryData,
   ArticleUpdateResult,
 } from '../../models/article';
+import type { SearchHighlights } from '../search/highlight-spans';
 
 import type { UserStats } from './user-stats-dynamic';
 import type {
@@ -334,6 +335,18 @@ export class DbAdapter {
       maxQueryComplexity: number;
     }>,
   ): Promise<UUID[]>;
+  getSearchHighlights(
+    query: string,
+    entities: {
+      posts?: { id: UUID; body: string; omittedComments?: number }[];
+      comments?: { id: UUID; body: string }[];
+      articles?: { id: UUID; title: string; digest: string }[];
+    },
+    options?: Partial<{
+      viewerId: UUID | null;
+      maxQueryComplexity: number;
+    }>,
+  ): Promise<SearchHighlights | null>;
 
   // Visibility
   postsVisibilitySQL(

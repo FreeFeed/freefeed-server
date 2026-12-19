@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.33.0] - Not released
 
+### Added
+- Added server-side [search highlighting](doc/search-highlighting.md) returning
+  `searchHighlights` on `GET /v2/search` and `GET /v2/posts/:postId?qs=...` with
+  UTF-16 `[start, end)` match ranges for posts, comments, and linked articles,
+  whole-comment match markers for comment-selecting operators, and
+  `omittedMatchedComments` counts for folded threads.
+
 ### Fixed
 - Fixed several search query filtering bugs: scoped text, author (`by:`/`author:`),
   and date operators now apply consistently across posts, comments, and articles;
