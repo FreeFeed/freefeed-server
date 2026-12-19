@@ -29,12 +29,36 @@ export const show = compose([
 
     const foldComments = ctx.request.query.maxComments !== 'all';
     const foldLikes = ctx.request.query.maxLikes !== 'all';
+    const qs = typeof ctx.request.query.qs === 'string' ? ctx.request.query.qs.trim() : '';
 
-    ctx.body = await serializeSinglePost(post.id, viewer && viewer.id, {
+    const data = await serializeSinglePost(post.id, viewer && viewer.id, {
       foldComments,
       foldLikes,
       apiVersion,
     });
+
+    let searchHighlights = null;
+
+    if (qs && data.posts) {
+      try {
+        searchHighlights = await dbAdapter.getSearchHighlights(
+          qs,
+          {
+            posts: [data.posts],
+            comments: data.comments,
+            articles: data.articles,
+          },
+          { viewerId: viewer?.id ?? null },
+        );
+      } catch {
+        // Ignore invalid/restricted qs so post loading never fails
+      }
+    }
+
+    ctx.body = {
+      ...data,
+      ...(searchHighlights ? { searchHighlights } : {}),
+    };
   },
 ]);
 
