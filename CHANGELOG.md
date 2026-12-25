@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.34.0] - Not released
 
+### Added
+- Time limits for the `ffprobe` and `ffmpeg` processes, configurable via
+  `config.attachments.mediaToolTimeouts`. Previously, a hung process could block
+  the processing of all videos, because only one video is processed at a time.
+
 ## [2.32.1] - 2026-12-14
 
 ### Fixed
