@@ -62,8 +62,22 @@ export default class SearchController {
         serializeUsersByIds(accountIds, viewerId),
       ]);
 
+      const searchHighlights =
+        query && serFeed.posts.length > 0
+          ? await dbAdapter.getSearchHighlights(
+              query,
+              {
+                posts: serFeed.posts,
+                comments: serFeed.comments,
+                articles: serFeed.articles,
+              },
+              { viewerId },
+            )
+          : null;
+
       ctx.body = {
         ...serFeed,
+        ...(searchHighlights ? { searchHighlights } : {}),
         foundUsers: accountIds,
         // We need to merge `users` with the `result.users`
         users: uniqBy([...serFeed.users, ...serUsers], 'id'),

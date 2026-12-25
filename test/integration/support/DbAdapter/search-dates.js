@@ -95,6 +95,21 @@ describe('Search by dates', () => {
     expect(postIds, 'to equal', [posts[2].id, posts[1].id]);
   });
 
+  it('should apply scoped dates across content branches', async () => {
+    expect(await dbAdapter.search('comment in-comments: date:2020-01-04'), 'to equal', [
+      posts[2].id,
+      posts[1].id,
+    ]);
+    expect(await dbAdapter.search('in-body: post in-comments: date:2020-01-04'), 'to equal', [
+      posts[2].id,
+      posts[1].id,
+    ]);
+    expect(await dbAdapter.search('post in-body: date:2020-01-02'), 'to equal', [posts[1].id]);
+    expect(await dbAdapter.search('in-comments: comment in-body: date:2020-01-02'), 'to equal', [
+      posts[1].id,
+    ]);
+  });
+
   it('should be possible to search by the negated date of comment', async () => {
     const postIds = await dbAdapter.search('comment -date:2020-01-01..2020-01-03');
     // posts[0] has all comments created on this interval
