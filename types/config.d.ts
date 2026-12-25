@@ -41,6 +41,11 @@ declare module 'config' {
         default: number;
       };
       userMediaProcessingLimit: number;
+      mediaToolTimeouts: {
+        probe: number;
+        convert: number;
+        video: number;
+      };
       maxCount: number;
       sanitizeMetadata: {
         removeTags: RegExp[];

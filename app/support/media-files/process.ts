@@ -1,4 +1,4 @@
-import { stat, writeFile } from 'fs/promises';
+import { rm, stat, writeFile } from 'fs/promises';
 
 import { lookup as mimeLookup } from 'mime-types';
 import { exiftool } from 'exiftool-vendored';
@@ -408,19 +408,24 @@ async function processAudio(
     );
   }
 
-  await spawnAsync('ffmpeg', [
-    '-hide_banner',
-    ['-loglevel', 'error'],
-    ['-i', localFilePath],
-    '-y', // Overwrite existing file
-    ['-map', '0:a:0'], // Use only the first audio stream
-    ...commands,
-    '-sn', // Skip subtitles (if any)
-    '-dn', // Skip other data (if any)
-    ['-map_metadata', '-1'], // Remove all metadata
-    ['-f', fmt], // Output container format
-    outFile,
-  ]);
+  try {
+    await runFfmpeg('convert', [
+      '-hide_banner',
+      ['-loglevel', 'error'],
+      ['-i', localFilePath],
+      '-y', // Overwrite existing file
+      ['-map', '0:a:0'], // Use only the first audio stream
+      ...commands,
+      '-sn', // Skip subtitles (if any)
+      '-dn', // Skip other data (if any)
+      ['-map_metadata', '-1'], // Remove all metadata
+      ['-f', fmt], // Output container format
+      outFile,
+    ]);
+  } catch (e) {
+    await Promise.allSettled([rm(outFile, { force: true })]);
+    throw e;
+  }
 
   previews[variant] = { ext };
   filesToUpload[variant] = { path: outFile, ext };
@@ -569,50 +574,63 @@ async function processVideo(
     };
   }
 
-  debug(`starting video conversion for ${localFilePath}`);
-  const tStart = Date.now();
-  await spawnAsync('ffmpeg', [
-    '-hide_banner',
-    ['-loglevel', 'error'],
-    '-y',
-    ['-i', localFilePath],
-    filters.length > 0 ? ['-filter_complex', filters.join(';')] : [],
-    ...commands,
-  ]);
-  debug(
-    `finished video conversion for ${localFilePath} in ${Math.round((Date.now() - tStart) / 1000)}s`,
-  );
-
-  // Extract still frame with a separate ffmpeg command
   const stillFile = tmpFileVariant(localFilePath, 'still', 'webp');
-  debug(`extracting still frame for ${localFilePath} as ${stillFile}`);
-  await spawnAsync('ffmpeg', [
-    '-hide_banner',
-    ['-loglevel', 'error'],
-    '-y',
-    ['-ss', stillFrameOffset.toString()],
-    ['-i', localFilePath],
-    [
-      '-vf',
-      `crop='trunc(iw/2)*2:trunc(ih/2)*2',format=yuv420p,scale=${maxPreviewSize.width}:${maxPreviewSize.height}`,
-    ],
-    ['-frames:v', '1'],
-    ['-c:v', 'libwebp'],
-    stillFile,
-  ]);
+  let imagePreviews: VisualPreviews;
+  let imageFiles: FilesToUpload;
 
-  debug(`processing still frame for ${localFilePath} as ${stillFile}`);
-  const [imagePreviews, imageFiles] = await processImage(
-    {
-      type: 'image',
-      format: 'webp',
-      extension: 'webp',
-      width: maxPreviewSize.width,
-      height: maxPreviewSize.height,
-    },
-    stillFile,
-    true,
-  );
+  try {
+    debug(`starting video conversion for ${localFilePath}`);
+    const tStart = Date.now();
+    await runFfmpeg(info.isAnimatedImage ? 'convert' : 'video', [
+      '-hide_banner',
+      ['-loglevel', 'error'],
+      '-y',
+      ['-i', localFilePath],
+      filters.length > 0 ? ['-filter_complex', filters.join(';')] : [],
+      ...commands,
+    ]);
+    debug(
+      `finished video conversion for ${localFilePath} in ${Math.round((Date.now() - tStart) / 1000)}s`,
+    );
+
+    // Extract still frame with a separate ffmpeg command
+    debug(`extracting still frame for ${localFilePath} as ${stillFile}`);
+    await runFfmpeg('convert', [
+      '-hide_banner',
+      ['-loglevel', 'error'],
+      '-y',
+      ['-ss', stillFrameOffset.toString()],
+      ['-i', localFilePath],
+      [
+        '-vf',
+        `crop='trunc(iw/2)*2:trunc(ih/2)*2',format=yuv420p,scale=${maxPreviewSize.width}:${maxPreviewSize.height}`,
+      ],
+      ['-frames:v', '1'],
+      ['-c:v', 'libwebp'],
+      stillFile,
+    ]);
+
+    debug(`processing still frame for ${localFilePath} as ${stillFile}`);
+    [imagePreviews, imageFiles] = await processImage(
+      {
+        type: 'image',
+        format: 'webp',
+        extension: 'webp',
+        width: maxPreviewSize.width,
+        height: maxPreviewSize.height,
+      },
+      stillFile,
+      true,
+    );
+  } catch (e) {
+    // Do not leave partially converted files (the process may have been killed by timeout)
+    await Promise.allSettled(
+      [...Object.values(videoFiles).map(({ path }) => path), stillFile].map((path) =>
+        rm(path, { force: true }),
+      ),
+    );
+    throw e;
+  }
 
   if (!keepOriginalFile) {
     videoPreviews[''] = videoPreviews[maxVariant];
@@ -629,6 +647,11 @@ async function processVideo(
     { video: videoPreviews, image: imagePreviews },
     { ...videoFiles, ...imageFiles },
   ];
+}
+
+async function runFfmpeg(timeoutType: 'convert' | 'video', args: SpawnAsyncArgs): Promise<void> {
+  const timeout = currentConfig().attachments.mediaToolTimeouts[timeoutType] * 1000;
+  await spawnAsync('ffmpeg', args, { timeout });
 }
 
 function tmpFileVariant(filePath: string, variant: string, ext: string): string {
