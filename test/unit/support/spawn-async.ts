@@ -29,4 +29,18 @@ describe('spawnAsync', () => {
     );
     expect(Date.now() - start, 'to be less than', 10_000);
   });
+
+  it('should report external signal termination when timeout is set', async function () {
+    if (process.platform === 'win32') {
+      // On Windows, process.kill(pid, 'SIGTERM') terminates the process with exit code 1
+      // instead of reporting a POSIX signal.
+      this.skip();
+    }
+
+    await expect(
+      runNode(`process.kill(process.pid, 'SIGTERM')`, { timeout: 30_000 }),
+      'to be rejected with',
+      /was terminated by SIGTERM/,
+    );
+  });
 });

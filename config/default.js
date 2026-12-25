@@ -166,7 +166,7 @@ config.attachments = {
     convert: 300, // audio, animated images and still frames
     // Background video conversion. Only one video is processed at a time, so a hung process blocks
     // the whole queue. If the time is over, the video is kept as a regular file, without previews.
-    video: 2 * 3600,
+    video: 600,
   },
   maxCount: 20,
   sanitizeMetadata: {
