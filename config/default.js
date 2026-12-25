@@ -159,6 +159,15 @@ config.attachments = {
   maxImagePixels: 100_000_000,
   // Number of user media files in the processing queue
   userMediaProcessingLimit: 5,
+  // Time limits (in seconds) for the ffprobe/ffmpeg processes. The process is killed when the time
+  // is over.
+  mediaToolTimeouts: {
+    probe: 30, // ffprobe, for any uploaded non-image file
+    convert: 300, // audio, animated images and still frames
+    // Background video conversion. Only one video is processed at a time, so a hung process blocks
+    // the whole queue. If the time is over, the video is kept as a regular file, without previews.
+    video: 2 * 3600,
+  },
   maxCount: 20,
   sanitizeMetadata: {
     // Media tags to remove via exiftool (using in Attachment.sanitizeMetadata)

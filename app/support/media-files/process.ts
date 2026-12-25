@@ -1,4 +1,4 @@
-import { stat, writeFile } from 'fs/promises';
+import { rm, stat, writeFile } from 'fs/promises';
 
 import { lookup as mimeLookup } from 'mime-types';
 import { exiftool } from 'exiftool-vendored';
@@ -408,7 +408,7 @@ async function processAudio(
     );
   }
 
-  await spawnAsync('ffmpeg', [
+  await runFfmpeg('convert', [
     '-hide_banner',
     ['-loglevel', 'error'],
     ['-i', localFilePath],
@@ -571,14 +571,18 @@ async function processVideo(
 
   debug(`starting video conversion for ${localFilePath}`);
   const tStart = Date.now();
-  await spawnAsync('ffmpeg', [
+  await runFfmpeg(info.isAnimatedImage ? 'convert' : 'video', [
     '-hide_banner',
     ['-loglevel', 'error'],
     '-y',
     ['-i', localFilePath],
     filters.length > 0 ? ['-filter_complex', filters.join(';')] : [],
     ...commands,
-  ]);
+  ]).catch(async (e) => {
+    // Do not leave partially converted files (the process may have been killed by timeout)
+    await Promise.all(Object.values(videoFiles).map(({ path }) => rm(path, { force: true })));
+    throw e;
+  });
   debug(
     `finished video conversion for ${localFilePath} in ${Math.round((Date.now() - tStart) / 1000)}s`,
   );
@@ -586,7 +590,7 @@ async function processVideo(
   // Extract still frame with a separate ffmpeg command
   const stillFile = tmpFileVariant(localFilePath, 'still', 'webp');
   debug(`extracting still frame for ${localFilePath} as ${stillFile}`);
-  await spawnAsync('ffmpeg', [
+  await runFfmpeg('convert', [
     '-hide_banner',
     ['-loglevel', 'error'],
     '-y',
@@ -629,6 +633,11 @@ async function processVideo(
     { video: videoPreviews, image: imagePreviews },
     { ...videoFiles, ...imageFiles },
   ];
+}
+
+async function runFfmpeg(timeoutType: 'convert' | 'video', args: SpawnAsyncArgs): Promise<void> {
+  const timeout = currentConfig().attachments.mediaToolTimeouts[timeoutType] * 1000;
+  await spawnAsync('ffmpeg', args, { timeout });
 }
 
 function tmpFileVariant(filePath: string, variant: string, ext: string): string {

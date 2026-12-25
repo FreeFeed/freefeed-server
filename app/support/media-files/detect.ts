@@ -2,6 +2,7 @@ import { open } from 'fs/promises';
 
 import { runImageMagick } from '../image-magick';
 import { spawnAsync } from '../spawn-async';
+import { currentConfig } from '../app-async-context';
 
 import type {
   AvcStream,
@@ -171,14 +172,16 @@ async function detectAnimatedImage(
 }
 
 async function runFfprobe(file: string): Promise<FfprobeResult> {
-  const out = await spawnAsync('ffprobe', [
+  const timeout = currentConfig().attachments.mediaToolTimeouts.probe * 1000;
+  const args = [
     '-hide_banner',
     ['-loglevel', 'error'],
     '-show_format',
     '-show_streams',
     ['-print_format', 'json'],
     ['-i', file],
-  ]);
+  ];
+  const out = await spawnAsync('ffprobe', args, { timeout });
 
   if (out.stderr !== '') {
     // ffprobe can return zero exit code even if it fails to process the file.
