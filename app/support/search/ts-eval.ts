@@ -62,7 +62,8 @@ function readQuoted(text: string, start: number): { value: string; end: number }
  * Parses PostgreSQL's canonical `tsvector::text` representation
  * (e.g. `'cat':1,4A '=cats':1`) into forward (`lexemes`) and reverse (`byPosition`)
  * position indexes. Weight letters (A-D) are stripped and positionless lexemes
- * are ignored.
+ * are ignored: FreeFeed's search indexing never assigns weights and always
+ * indexes positions, so this subset is intentional.
  */
 export function parseTSVector(text: string): TSVector {
   const lexemes = new Map<string, number[]>();
@@ -239,6 +240,11 @@ class TSQueryParser {
 /**
  * Parses PostgreSQL's canonical `tsquery::text` into an AST.
  * Returns `null` for empty/whitespace-only queries; throws on malformed syntax.
+ *
+ * Weight restrictions (`:A`, `:AB`, ...) are accepted and intentionally ignored,
+ * keeping only the `*` prefix flag: FreeFeed's search indexing never assigns
+ * tsvector weights, so weight filtering is unsupported. Positionless lexemes
+ * are likewise not produced by the indexing.
  */
 export function parseTSQuery(text: string): TSQueryNode | null {
   if (!text.trim()) return null;
@@ -246,8 +252,38 @@ export function parseTSQuery(text: string): TSQueryNode | null {
   return new TSQueryParser(text).parse();
 }
 
-type PhraseRun = { start: number; end: number; atoms: PhraseAtom[] };
+/** Highlightable atoms matched at one lexeme position. */
+type PhraseAtomGroup = { pos: number; atoms: PhraseAtom[] };
+
+/**
+ * A positional match run. `start`/`end` follow PostgreSQL's
+ * `TS_phrase_execute`: `end` is the match position and `end - start` is the
+ * match width (0 for a single lexeme, the sum of phrase distances otherwise).
+ * `groups` keeps highlightable surface atoms at their real lexeme positions,
+ * which are not shifted when the run is aligned to a wider operand.
+ */
+type PhraseRun = { start: number; end: number; groups: PhraseAtomGroup[] };
+
+/**
+ * Positional result of a tsquery subtree, mirroring PostgreSQL's
+ * `ExecPhraseData`. With `negate === false` the subtree matches exactly at
+ * the `runs` ends. With `negate === true` it matches at every end except
+ * `excluded`, while `runs` still carries atoms for positions that matched
+ * positively (e.g. the `'fish'` branch of `!'dog' | 'fish'`).
+ */
+type PhraseResult = {
+  width: number;
+  negate: boolean;
+  excluded: number[];
+  runs: PhraseRun[];
+};
+
 type BoolResult = { matched: boolean; terms: ExtractedTerm[] };
+
+/** Hard cap on distinct phrase runs per query node; beyond it nothing is highlighted. */
+const MAX_PHRASE_RUNS = 10_000;
+
+class PhraseRunLimitError extends Error {}
 
 /**
  * Maps a matched `tsvector` lexeme at `pos` back to highlightable surface atom(s).
@@ -269,9 +305,142 @@ function extractAtoms(vector: TSVector, matchedLexeme: string, pos: number): Phr
   return exactWords.length ? exactWords : [{ type: 'word', value: matchedLexeme }];
 }
 
-/** Deduplicates atoms while preserving first-seen order (used for same-position merges). */
-function uniqueAtoms(atoms: PhraseAtom[]): PhraseAtom[] {
-  return [...new Map(atoms.map((atom) => [JSON.stringify(atom), atom])).values()];
+/**
+ * Merges atom groups from several runs by lexeme position, preserving position
+ * order. Atoms are deduplicated only within a shared position, so a word
+ * repeated at different positions of a phrase is kept.
+ */
+function mergeGroups(...sources: PhraseAtomGroup[][]): PhraseAtomGroup[] {
+  const byPos = new Map<number, PhraseAtom[]>();
+
+  for (const groups of sources) {
+    for (const { pos, atoms } of groups) {
+      const existing = byPos.get(pos);
+
+      if (existing) existing.push(...atoms);
+      else byPos.set(pos, [...atoms]);
+    }
+  }
+
+  return [...byPos.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([pos, atoms]) => ({
+      pos,
+      atoms: [...new Map(atoms.map((atom) => [JSON.stringify(atom), atom])).values()],
+    }));
+}
+
+/** Number of atoms more specific than a plain word (hashtag, mention, UUID). */
+function specificity({ groups }: PhraseRun): number {
+  let count = 0;
+
+  for (const { atoms } of groups) {
+    for (const atom of atoms) {
+      if (atom.type !== 'word') count++;
+    }
+  }
+
+  return count;
+}
+
+/**
+ * Merges runs sharing the same aligned `(start, end)` interval, preserving the
+ * atom groups of all of them. Negated operands can carry positive runs from
+ * different branches at the same end (e.g. both sides of
+ * `(!'dog' | 'cat') <-> (!'bird' | 'fish')`), and deduplicating them would
+ * otherwise drop one branch's atoms.
+ */
+function mergeRunsByEnd(runs: PhraseRun[]): PhraseRun[] {
+  const byKey = new Map<string, PhraseRun[]>();
+
+  for (const run of runs) {
+    const key = `${run.start}:${run.end}`;
+    const existing = byKey.get(key);
+
+    if (existing) existing.push(run);
+    else byKey.set(key, [run]);
+  }
+
+  return [...byKey.values()].map((sameKey) =>
+    sameKey.length === 1
+      ? sameKey[0]
+      : {
+          start: sameKey[0].start,
+          end: sameKey[0].end,
+          groups: mergeGroups(...sameKey.map((run) => run.groups)),
+        },
+  );
+}
+
+/**
+ * Keeps one run for every `(start, end)` pair, as PostgreSQL's
+ * `TS_phrase_execute` works on position sets. Without this, alternatives that
+ * match the same word double the runs at every `<->` step. The most specific
+ * run wins, so `#tag` and `@user` highlighting doesn't depend on the order of
+ * alternatives; ties keep the first run.
+ */
+function dedupeRuns(runs: Iterable<PhraseRun>, maxRuns: number): PhraseRun[] {
+  const unique = new Map<string, PhraseRun>();
+
+  for (const run of runs) {
+    const key = `${run.start}:${run.end}`;
+
+    const existing = unique.get(key);
+
+    if (existing) {
+      if (specificity(run) > specificity(existing)) unique.set(key, run);
+
+      continue;
+    }
+
+    if (unique.size >= maxRuns) throw new PhraseRunLimitError();
+
+    unique.set(key, run);
+  }
+
+  return [...unique.values()];
+}
+
+/**
+ * Shifts match positions (run ends and excluded ends) by `offset` and re-bases
+ * runs to the given match `width`, mirroring PostgreSQL's `TS_phrase_execute`
+ * alignment of operands with different widths. Atom positions are left
+ * untouched because they point at real lexemes in the document.
+ */
+function alignResult(result: PhraseResult, offset: number, width: number): PhraseResult {
+  return {
+    width,
+    negate: result.negate,
+    excluded: result.excluded.map((end) => end + offset),
+    runs: result.runs.map((run) => {
+      const end = run.end + offset;
+      return { start: end - width, end, groups: run.groups };
+    }),
+  };
+}
+
+/**
+ * Converts a match run into highlightable terms, emitting each disconnected
+ * positional fragment separately: consecutive lexeme positions become one
+ * phrase, while gaps (stop words, unindexed positions) split fragments.
+ */
+function runToTerms({ groups }: PhraseRun): ExtractedTerm[] {
+  const fragments: PhraseAtom[][] = [];
+  let previousPos: number | undefined;
+
+  for (const { pos, atoms } of groups) {
+    if (previousPos !== undefined && pos === previousPos + 1) {
+      fragments[fragments.length - 1].push(...atoms);
+    } else {
+      fragments.push([...atoms]);
+    }
+
+    previousPos = pos;
+  }
+
+  return fragments.map((atoms) =>
+    atoms.length === 1 ? atoms[0] : { type: 'phrase', parts: atoms },
+  );
 }
 
 /**
@@ -282,10 +451,14 @@ function uniqueAtoms(atoms: PhraseAtom[]): PhraseAtom[] {
  * pure negation (e.g. `!'dog'`), or `null` when the document does not match.
  * Unlike short-circuiting boolean checks, `|` evaluates both branches so all
  * matching alternatives are highlighted.
+ *
+ * If a phrase produces more than `maxRuns` distinct runs, evaluation stops and
+ * `[]` (no highlights) is returned.
  */
 export function evaluateTSQuery(
   vector: TSVector,
   query: TSQueryNode | null,
+  maxRuns = MAX_PHRASE_RUNS,
 ): ExtractedTerm[] | null {
   if (query === null) return null;
 
@@ -294,113 +467,264 @@ export function evaluateTSQuery(
       node.prefix ? lexeme.startsWith(node.lexeme) : lexeme === node.lexeme,
     );
 
+  function* termRuns(node: Extract<TSQueryNode, { type: 'term' }>): Generator<PhraseRun> {
+    for (const lexeme of matchingLexemes(node)) {
+      for (const pos of vector.lexemes.get(lexeme) ?? []) {
+        for (const atom of extractAtoms(vector, lexeme, pos)) {
+          yield { start: pos, end: pos, groups: [{ pos, atoms: [atom] }] };
+        }
+      }
+    }
+  }
+
+  const noMatch: PhraseResult = { width: 0, negate: false, excluded: [], runs: [] };
+
+  const isMatched = (result: PhraseResult) => result.negate || result.runs.length > 0;
+
+  /** Builds a positive result from runs whose ends are match positions. */
+  const positiveResult = (width: number, runs: PhraseRun[]): PhraseResult => ({
+    width,
+    negate: false,
+    excluded: [],
+    runs: dedupeRuns(
+      runs.map((run) => ({ start: run.end - width, end: run.end, groups: run.groups })),
+      maxRuns,
+    ).sort((a, b) => a.end - b.end),
+  });
+
+  /** Builds a negated result: matches everywhere except `excluded` ends. */
+  const negatedResult = (
+    width: number,
+    excluded: Iterable<number>,
+    runs: PhraseRun[],
+  ): PhraseResult => {
+    const uniqueExcluded = [...new Set(excluded)].sort((a, b) => a - b);
+    const excludedSet = new Set(uniqueExcluded);
+
+    return {
+      width,
+      negate: true,
+      excluded: uniqueExcluded,
+      runs: dedupeRuns(
+        mergeRunsByEnd(runs.filter((run) => !excludedSet.has(run.end))).map((run) => ({
+          start: run.end - width,
+          end: run.end,
+          groups: run.groups,
+        })),
+        maxRuns,
+      ).sort((a, b) => a.end - b.end),
+    };
+  };
+
+  /**
+   * Combines two matched operands that must both match at the same end
+   * position (`&` and `<d>` after alignment), following PostgreSQL's
+   * `TS_phrase_output` rules.
+   */
+  const combineAndLike = (
+    left: PhraseResult,
+    right: PhraseResult,
+    width: number,
+    extraGroups?: (leftRun?: PhraseRun, rightRun?: PhraseRun) => PhraseAtomGroup[],
+  ): PhraseResult => {
+    const allRuns = [...left.runs, ...right.runs];
+
+    if (left.negate && right.negate) {
+      // !L & !R: treat as !(L | R)
+      return negatedResult(width, [...left.excluded, ...right.excluded], allRuns);
+    }
+
+    const leftByEnd = new Map(left.runs.map((run) => [run.end, run]));
+    const rightByEnd = new Map(right.runs.map((run) => [run.end, run]));
+    const ends: number[] = [];
+
+    if (!left.negate && !right.negate) {
+      // L & R: ends present in both operands
+      for (const run of left.runs) {
+        if (rightByEnd.has(run.end)) ends.push(run.end);
+      }
+    } else if (left.negate) {
+      // !L & R: ends present in R but excluded by L
+      const excluded = new Set(left.excluded);
+
+      for (const run of right.runs) {
+        if (!excluded.has(run.end)) ends.push(run.end);
+      }
+    } else {
+      // L & !R: ends present in L but excluded by R
+      const excluded = new Set(right.excluded);
+
+      for (const run of left.runs) {
+        if (!excluded.has(run.end)) ends.push(run.end);
+      }
+    }
+
+    return positiveResult(
+      width,
+      ends.map((end) => {
+        const leftRun = leftByEnd.get(end);
+        const rightRun = rightByEnd.get(end);
+
+        return {
+          start: end - width,
+          end,
+          groups: mergeGroups(
+            leftRun?.groups ?? [],
+            rightRun?.groups ?? [],
+            extraGroups?.(leftRun, rightRun) ?? [],
+          ),
+        };
+      }),
+    );
+  };
+
+  /**
+   * Combines two matched operands with `|`, following PostgreSQL's
+   * `TS_phrase_output` rules. A negated alternative keeps the result negated
+   * and preserves atoms of positions that matched positively.
+   */
+  const combineOr = (left: PhraseResult, right: PhraseResult, width: number): PhraseResult => {
+    const allRuns = [...left.runs, ...right.runs];
+
+    if (!left.negate && !right.negate) return positiveResult(width, allRuns);
+
+    if (left.negate && right.negate) {
+      // !L | !R: treat as !(L & R)
+      const rightExcluded = new Set(right.excluded);
+
+      return negatedResult(
+        width,
+        left.excluded.filter((end) => rightExcluded.has(end)),
+        allRuns,
+      );
+    }
+
+    if (left.negate) {
+      // !L | R: treat as !(L & !R)
+      const rightEnds = new Set(right.runs.map((run) => run.end));
+
+      return negatedResult(
+        width,
+        left.excluded.filter((end) => !rightEnds.has(end)),
+        allRuns,
+      );
+    }
+
+    // L | !R: treat as !(!L & R)
+    const leftEnds = new Set(left.runs.map((run) => run.end));
+
+    return negatedResult(
+      width,
+      right.excluded.filter((end) => !leftEnds.has(end)),
+      allRuns,
+    );
+  };
+
   // Positional evaluator matching PostgreSQL's TS_phrase_execute: tracks
-  // contiguous/gapped `[start, end]` lexeme runs and carries surface atoms.
-  const evalPhrase = (node: TSQueryNode): PhraseRun[] => {
+  // `[start, end]` match intervals, match widths, negation, and surface atoms.
+  const evalPhrase = (node: TSQueryNode): PhraseResult => {
     switch (node.type) {
       case 'term':
-        return matchingLexemes(node).flatMap((lexeme) =>
-          (vector.lexemes.get(lexeme) ?? []).flatMap((pos) =>
-            extractAtoms(vector, lexeme, pos).map((atom) => ({
-              start: pos,
-              end: pos,
-              atoms: [atom],
-            })),
-          ),
+        return positiveResult(0, [...termRuns(node)]);
+      case 'not': {
+        const child = evalPhrase(node.child);
+
+        if (!child.negate) {
+          // Complement a positive child; a missing child matches everywhere.
+          return negatedResult(
+            isMatched(child) ? child.width : 0,
+            child.runs.map((run) => run.end),
+            [],
+          );
+        }
+
+        // A negated child always matched; its excluded ends become matches.
+        return positiveResult(
+          child.width,
+          child.excluded.map((end) => ({ start: end - child.width, end, groups: [] })),
         );
-      case 'or':
-        return [...evalPhrase(node.left), ...evalPhrase(node.right)];
-      case 'and': {
-        if (node.left.type === 'not' && node.right.type !== 'not') {
-          const excluded = evalPhrase(node.left.child);
-          return evalPhrase(node.right).filter((r) => !excluded.some((l) => l.end === r.end));
-        }
-
-        if (node.right.type === 'not' && node.left.type !== 'not') {
-          const excluded = evalPhrase(node.right.child);
-          return evalPhrase(node.left).filter((l) => !excluded.some((r) => r.end === l.end));
-        }
-
+      }
+      case 'or': {
         const left = evalPhrase(node.left);
         const right = evalPhrase(node.right);
-        return left.flatMap((l) =>
-          right
-            .filter((r) => r.end === l.end)
-            .map((r) => ({
-              start: Math.min(l.start, r.start),
-              end: l.end,
-              atoms: uniqueAtoms([...l.atoms, ...r.atoms]),
-            })),
+        const leftMatched = isMatched(left);
+        const rightMatched = isMatched(right);
+
+        if (!leftMatched && !rightMatched) return noMatch;
+
+        if (!leftMatched) return right;
+
+        if (!rightMatched) return left;
+
+        const width = Math.max(left.width, right.width);
+
+        return combineOr(
+          alignResult(left, width - left.width, width),
+          alignResult(right, width - right.width, width),
+          width,
+        );
+      }
+      case 'and': {
+        const left = evalPhrase(node.left);
+        const right = evalPhrase(node.right);
+
+        if (!isMatched(left) || !isMatched(right)) return noMatch;
+
+        const width = Math.max(left.width, right.width);
+
+        return combineAndLike(
+          alignResult(left, width - left.width, width),
+          alignResult(right, width - right.width, width),
+          width,
         );
       }
       case 'phrase': {
-        if (node.right.type === 'not') {
-          const excluded = evalPhrase(node.right.child);
-          return evalPhrase(node.left)
-            .filter((l) => !excluded.some((r) => r.start === l.end + node.distance))
-            .map((l) => ({ start: l.start, end: l.end + node.distance, atoms: l.atoms }));
-        }
-
-        if (node.left.type === 'not') {
-          const excluded = evalPhrase(node.left.child);
-          return evalPhrase(node.right)
-            .filter((r) => !excluded.some((l) => l.end === r.start - node.distance))
-            .map((r) => ({ start: r.start - node.distance, end: r.end, atoms: r.atoms }));
-        }
-
         const left = evalPhrase(node.left);
         const right = evalPhrase(node.right);
-        const runs: PhraseRun[] = [];
 
-        for (const l of left) {
-          for (const r of right) {
-            if (r.start - l.end !== node.distance) continue;
+        if (!isMatched(left) || !isMatched(right)) return noMatch;
 
-            if (node.distance === 0) {
-              runs.push({
-                start: l.start,
-                end: r.end,
-                atoms: uniqueAtoms([...l.atoms, ...r.atoms]),
-              });
-            } else if (node.distance === 1) {
-              runs.push({ start: l.start, end: r.end, atoms: [...l.atoms, ...r.atoms] });
-            } else {
-              const middle: PhraseAtom[] = [];
-              let complete = true;
+        const width = node.distance + left.width + right.width;
+        const leftOffset = node.distance + right.width;
+        // Positions strictly between a positive left end and a positive right
+        // start are highlighted when they carry exact words.
+        const extraGroups =
+          node.distance > 1
+            ? (leftRun?: PhraseRun, rightRun?: PhraseRun) => {
+                if (!leftRun || !rightRun) return [];
 
-              for (let pos = l.end + 1; pos < r.start; pos++) {
-                const exact = (vector.byPosition.get(pos) ?? []).filter((lexeme) =>
-                  lexeme.startsWith('='),
-                );
+                const leftEnd = leftRun.end - leftOffset;
+                const groups: PhraseAtomGroup[] = [];
 
-                if (exact.length === 0) {
-                  complete = false;
-                  break;
+                for (let pos = leftEnd + 1; pos < leftEnd + node.distance; pos++) {
+                  const exact = (vector.byPosition.get(pos) ?? []).filter((lexeme) =>
+                    lexeme.startsWith('='),
+                  );
+
+                  if (exact.length > 0) {
+                    groups.push({
+                      pos,
+                      atoms: exact.map((lexeme) => ({
+                        type: 'word' as const,
+                        value: lexeme.slice(1),
+                      })),
+                    });
+                  }
                 }
 
-                middle.push(
-                  ...exact.map((lexeme) => ({ type: 'word' as const, value: lexeme.slice(1) })),
-                );
+                return groups;
               }
+            : undefined;
 
-              if (complete) {
-                runs.push({
-                  start: l.start,
-                  end: r.end,
-                  atoms: [...l.atoms, ...middle, ...r.atoms],
-                });
-              } else {
-                runs.push(l, r);
-              }
-            }
-          }
-        }
-
-        return runs;
+        return combineAndLike(
+          alignResult(left, leftOffset, width),
+          alignResult(right, 0, width),
+          width,
+          extraGroups,
+        );
       }
-      case 'not':
       default:
-        return [];
+        return noMatch;
     }
   };
 
@@ -433,12 +757,10 @@ export function evaluateTSQuery(
       case 'not':
         return { matched: !evalBool(node.child).matched, terms: [] };
       case 'phrase': {
-        const runs = evalPhrase(node);
+        const result = evalPhrase(node);
         return {
-          matched: runs.length > 0,
-          terms: runs.map(({ atoms }) =>
-            atoms.length === 1 ? atoms[0] : { type: 'phrase', parts: atoms },
-          ),
+          matched: isMatched(result),
+          terms: result.runs.flatMap(runToTerms),
         };
       }
       default:
@@ -446,7 +768,15 @@ export function evaluateTSQuery(
     }
   };
 
-  const result = evalBool(query);
+  let result: BoolResult;
+
+  try {
+    result = evalBool(query);
+  } catch (err) {
+    if (err instanceof PhraseRunLimitError) return [];
+
+    throw err;
+  }
 
   if (!result.matched) return null;
 

@@ -26,7 +26,7 @@ type LinkInfo = {
   uuids: Set<string>;
 };
 
-const markRe = /\p{M}/u;
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const leftBoundary = '(?<![\\p{L}\\p{N}])';
 const wordRightBoundary = '(?![\\p{L}\\p{N}])';
 
@@ -37,50 +37,114 @@ function codePointLength(text: string, index: number) {
 }
 
 /**
- * Normalizes `text` with `normalizeText` while recording, for every UTF-16 code
- * unit in `normalized`, the `[starts[i], ends[i])` UTF-16 cluster span in `text`.
+ * Normalizes `text` with whole-string `normalizeText` while recording, for every
+ * UTF-16 code unit in `normalized`, the `[starts[i], ends[i])` UTF-16 span of the
+ * raw grapheme cluster it came from.
  *
- * Each base code point is grouped with its trailing Unicode Mark (`\p{M}`) code
- * points before normalization so surrogate pairs are never split, combining marks
- * stay attached to their base character, and NFD Cyrillic `й` (`\u0438\u0306`) is
- * preserved identically to whole-string `normalizeText`.
+ * Whole-string normalization is required for context-sensitive mappings such as
+ * Greek final sigma (`ΟΣ` → `ος`) and Hangul Jamo composition. Per-cluster
+ * normalization only determines how many normalized code units each grapheme
+ * cluster contributes, so the returned `normalized` string is always
+ * `normalizeText(text)`.
  */
 export function normalizeWithMap(text: string): {
   normalized: string;
   starts: number[];
   ends: number[];
 } {
-  let normalized = '';
+  const normalized = normalizeText(text);
   const starts: number[] = [];
   const ends: number[] = [];
+  let localLength = 0;
 
-  for (let clusterStart = 0; clusterStart < text.length;) {
-    let clusterEnd = clusterStart + codePointLength(text, clusterStart);
-
-    while (clusterEnd < text.length) {
-      const nextCodePoint = text.codePointAt(clusterEnd);
-
-      if (nextCodePoint === undefined) break;
-
-      const next = String.fromCodePoint(nextCodePoint);
-
-      if (!markRe.test(next)) break;
-
-      clusterEnd += codePointLength(text, clusterEnd);
-    }
-
-    const chunk = normalizeText(text.slice(clusterStart, clusterEnd));
-    normalized += chunk;
-
+  for (const { segment, index } of graphemeSegmenter.segment(text)) {
+    const chunk = normalizeText(segment);
+    const clusterEnd = index + segment.length;
+    localLength += chunk.length;
     let remaining = chunk.length;
 
     while (remaining > 0) {
-      starts.push(clusterStart);
+      starts.push(index);
       ends.push(clusterEnd);
       remaining--;
     }
+  }
 
-    clusterStart = clusterEnd;
+  if (localLength === normalized.length) {
+    return { normalized, starts, ends };
+  }
+
+  // Whole-string normalization merged characters across cluster boundaries (for
+  // example, compatibility Hangul Jamo composing with the next Jamo). Align the
+  // normalized string back to the per-cluster chunks by comparing decomposed
+  // forms, since a precomposed cluster may combine with a later Jamo cluster.
+  starts.length = 0;
+  ends.length = 0;
+
+  const localChars: string[] = [];
+  const localStarts: number[] = [];
+  const localEnds: number[] = [];
+
+  for (const { segment, index } of graphemeSegmenter.segment(text)) {
+    const decomposed = normalizeText(segment).normalize('NFD');
+    const clusterEnd = index + segment.length;
+
+    for (const char of decomposed.split('')) {
+      localChars.push(char);
+      localStarts.push(index);
+      localEnds.push(clusterEnd);
+    }
+  }
+
+  let localIndex = 0;
+  let normIndex = 0;
+
+  while (normIndex < normalized.length) {
+    const normChar = normalized[normIndex];
+    let start: number | undefined;
+    let end: number | undefined;
+
+    if (localIndex < localChars.length) {
+      const decomposed = normChar.normalize('NFD');
+      let matched = decomposed.length > 0;
+
+      for (let i = 0; i < decomposed.length; i++) {
+        const localChar = localChars[localIndex + i];
+        const normDecomposedChar = decomposed[i];
+
+        if (
+          localChar === undefined ||
+          !(
+            localChar === normDecomposedChar ||
+            (localChar === 'σ' && normDecomposedChar === 'ς') ||
+            (localChar === 'ς' && normDecomposedChar === 'σ')
+          )
+        ) {
+          matched = false;
+          break;
+        }
+      }
+
+      if (matched) {
+        start = localStarts[localIndex];
+        end = localEnds[localIndex + decomposed.length - 1];
+        localIndex += decomposed.length;
+      } else {
+        start = localStarts[localIndex];
+        end = localEnds[localIndex];
+        localIndex++;
+      }
+    }
+
+    if (start === undefined || end === undefined) {
+      const previous = starts.length - 1;
+      start = previous >= 0 ? starts[previous] : 0;
+      end = previous >= 0 ? ends[previous] : text.length;
+    }
+
+    starts.push(start);
+    ends.push(end);
+    normIndex++;
   }
 
   return { normalized, starts, ends };
@@ -125,10 +189,15 @@ function termPattern(term: ExtractedTerm): Pattern | null {
   if (patterns.some((pattern) => pattern === null)) return null;
 
   const validPatterns = patterns as Pattern[];
+  const lastIndex = validPatterns.length - 1;
   return {
-    source: validPatterns.map((pattern) => pattern.source).join('[^\\p{L}\\p{N}]+?'),
+    source: validPatterns
+      .map((pattern, index) =>
+        index === lastIndex ? pattern.source : `${pattern.source}${pattern.right}`,
+      )
+      .join('[^\\p{L}\\p{N}]+?'),
     left: validPatterns[0].left,
-    right: validPatterns[validPatterns.length - 1].right,
+    right: validPatterns[lastIndex].right,
   };
 }
 
@@ -149,17 +218,27 @@ function matches(pattern: Pattern, flags: string) {
 export function findHighlightSpans(text: string, terms: ExtractedTerm[]): HighlightRange[] {
   if (!text || terms.length === 0) return [];
 
-  const links: LinkInfo[] = tokenize(text)
-    .filter((token) => token.type === LINK)
-    .map((token) => ({
-      start: token.offset,
-      end: token.offset + token.text.length,
+  const { normalized, starts, ends } = normalizeWithMap(text);
+  const links: LinkInfo[] = [];
+
+  for (const token of tokenize(normalized)) {
+    if (token.type !== LINK) continue;
+
+    const start = starts[token.offset];
+    const end = ends[token.offset + token.text.length - 1];
+
+    if (start === undefined || end === undefined) continue;
+
+    links.push({
+      start,
+      end,
       normalized: linkToText(token.text),
       uuids: new Set(
         extractUUIDs(normalizeText(prettyLink(token.text))).map((uuid) => uuid.toLowerCase()),
       ),
-    }));
-  const { normalized, starts, ends } = normalizeWithMap(text);
+    });
+  }
+
   const spans: HighlightRange[] = [];
 
   const addMatches = (term: ExtractedTerm): number => {
@@ -180,22 +259,33 @@ export function findHighlightSpans(text: string, terms: ExtractedTerm[]): Highli
     }
 
     const regex = matches(pattern, 'gu');
+    const overlapping = term.type === 'phrase';
+    let linkIdx = 0;
+    let match: RegExpExecArray | null;
 
-    for (const match of normalized.matchAll(regex)) {
+    while ((match = regex.exec(normalized)) !== null) {
       const matchStart = match.index;
-
-      if (matchStart === undefined) continue;
-
       const matchEnd = matchStart + match[0].length;
-      const start = starts[matchStart];
-      const end = ends[matchEnd - 1];
 
-      if (start === undefined || end === undefined) continue;
+      if (matchEnd > matchStart) {
+        const start = starts[matchStart];
+        const end = ends[matchEnd - 1];
 
-      if (links.some((link) => start < link.end && end > link.start)) continue;
+        if (start !== undefined && end !== undefined) {
+          while (linkIdx < links.length && links[linkIdx].end <= start) linkIdx++;
 
-      spans.push([start, end]);
-      count++;
+          const link = links[linkIdx];
+
+          if (!link || link.start >= end) {
+            spans.push([start, end]);
+            count++;
+          }
+        }
+      }
+
+      if (overlapping || matchEnd === matchStart) {
+        regex.lastIndex = matchStart + codePointLength(normalized, matchStart);
+      }
     }
 
     return count;

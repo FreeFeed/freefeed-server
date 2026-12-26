@@ -108,6 +108,11 @@ describe('Search by dates', () => {
     expect(await dbAdapter.search('in-comments: comment in-body: date:2020-01-02'), 'to equal', [
       posts[1].id,
     ]);
+    expect(await dbAdapter.search('post in-comments: date:2020-01-04'), 'to equal', [
+      posts[2].id,
+      posts[1].id,
+    ]);
+    expect(await dbAdapter.search('comment in-body: date:2020-01-02'), 'to equal', [posts[1].id]);
   });
 
   it('should be possible to search by the negated date of comment', async () => {

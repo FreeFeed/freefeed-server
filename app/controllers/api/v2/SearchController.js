@@ -1,5 +1,8 @@
 import compose from 'koa-compose';
+import config from 'config';
+import createDebug from 'debug';
 import { uniqBy } from 'lodash-es';
+import Raven from 'raven';
 
 import { dbAdapter } from '../../../models';
 import { serializeFeed } from '../../../serializers/v2/post';
@@ -7,6 +10,8 @@ import { authRequired, monitored } from '../../middlewares';
 import { serializeUsersByIds } from '../../../serializers/v2/user';
 
 import { ORD_CREATED, ORD_UPDATED } from './TimelinesController';
+
+const debug = createDebug('freefeed:SearchController');
 
 export default class SearchController {
   search = compose([
@@ -34,6 +39,9 @@ export default class SearchController {
         limit = DEFAULT_LIMIT;
       }
 
+      // Shared by the search calls below to parse the query and look up accounts/bans only once
+      const searchContext = query ? dbAdapter.prepareSearchContext(query, { viewerId }) : null;
+
       const [postIds, accountIds] = query
         ? await Promise.all([
             // Search posts and comments
@@ -42,9 +50,10 @@ export default class SearchController {
               limit: limit + 1,
               offset,
               sort,
+              searchContext,
             }),
             // Search accounts
-            dbAdapter.searchInAccounts(query, { viewerId }),
+            dbAdapter.searchInAccounts(query, { viewerId, searchContext }),
           ])
         : [[], []];
 
@@ -62,18 +71,28 @@ export default class SearchController {
         serializeUsersByIds(accountIds, viewerId),
       ]);
 
-      const searchHighlights =
-        query && serFeed.posts.length > 0
-          ? await dbAdapter.getSearchHighlights(
-              query,
-              {
-                posts: serFeed.posts,
-                comments: serFeed.comments,
-                articles: serFeed.articles,
-              },
-              { viewerId },
-            )
-          : null;
+      let searchHighlights = null;
+
+      if (query && serFeed.posts.length > 0) {
+        try {
+          searchHighlights = await dbAdapter.getSearchHighlights(
+            query,
+            {
+              posts: serFeed.posts,
+              comments: serFeed.comments,
+              articles: serFeed.articles,
+            },
+            { viewerId, searchContext },
+          );
+        } catch (err) {
+          // Highlighting is optional, return the found results without it
+          debug(err);
+
+          if ('sentryDsn' in config) {
+            Raven.captureException(err, { req: ctx.request });
+          }
+        }
+      }
 
       ctx.body = {
         ...serFeed,

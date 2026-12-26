@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.33.0] - Not released
+## [2.34.0] - Not released
 
 ### Added
 - Added server-side [search highlighting](doc/search-highlighting.md) returning
@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filters; negative attachment (`-has:`) and comment like (`-cliked-by:`) filters
   now include posts without attachments and comments without likes; and multiple
   `clikes:`/`cliked-by:` conditions in one query are properly scoped to comments.
+
+## [2.33.1] - 2026-12-25
+
+### Added
+- Time limits for the `ffprobe` and `ffmpeg` processes, configurable via
+  `config.attachments.mediaToolTimeouts`. Previously, a hung process could block
+  the processing of all videos, because only one video is processed at a time.
 
 ## [2.32.1] - 2026-12-14
 

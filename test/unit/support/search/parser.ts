@@ -223,6 +223,21 @@ describe('search:parseQuery', () => {
       expect(parseQuery(query), 'to equal', result);
     });
   }
+
+  describe('short prefixes', () => {
+    for (const query of ['x*', '#x*', '@x*']) {
+      it(`should reject '${query}' with INVALID_SEARCH_QUERY`, () => {
+        expect(
+          () => parseQuery(query, { minPrefixLength: 2 }),
+          'to throw',
+          expect.it('to satisfy', {
+            message: 'Minimum prefix length is 2',
+            code: 'INVALID_SEARCH_QUERY',
+          }),
+        );
+      });
+    }
+  });
 });
 
 describe('search:queryComplexity', () => {

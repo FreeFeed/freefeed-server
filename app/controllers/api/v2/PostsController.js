@@ -1,6 +1,8 @@
 import config from 'config';
+import createDebug from 'debug';
 import _, { difference } from 'lodash-es';
 import compose from 'koa-compose';
+import Raven from 'raven';
 
 import { dbAdapter, PubSub as pubSub } from '../../../models';
 import { EventService } from '../../../support/EventService';
@@ -20,6 +22,8 @@ import {
   unpinPostInputSchema,
 } from './data-schemes/posts';
 import { getCommonParams } from './TimelinesController';
+
+const debug = createDebug('freefeed:PostsController');
 
 export const show = compose([
   postAccessRequired(true),
@@ -50,8 +54,16 @@ export const show = compose([
           },
           { viewerId: viewer?.id ?? null },
         );
-      } catch {
-        // Ignore invalid/restricted qs so post loading never fails
+      } catch (err) {
+        // Post loading never fails because of highlighting. Invalid/restricted
+        // qs is silently ignored, anything else is reported.
+        if (err?.code !== 'INVALID_SEARCH_QUERY') {
+          debug(err);
+
+          if ('sentryDsn' in config) {
+            Raven.captureException(err, { req: ctx.request });
+          }
+        }
       }
     }
 

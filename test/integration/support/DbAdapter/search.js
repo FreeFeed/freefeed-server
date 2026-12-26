@@ -832,6 +832,53 @@ describe('Search', () => {
       const postIds = await dbAdapter.search('in-comments: author:luna -cliked-by:venus');
       expect(postIds, 'to equal', [posts[1].id, posts[0].id]);
     });
+
+    it('should not return posts without visible comments', async () => {
+      const [bannedAuthor] = await createUsers(['clikesbanned']);
+
+      const postWithNoComments = await createPost(luna, 'nocommentsneedle');
+      const postWithDeletedComment = await createPost(luna, 'deletedneedle');
+      const deletedComment = await createComment(venus, postWithDeletedComment, 'deletedneedle');
+      const postWithHiddenComment = await createPost(luna, 'hiddenneedle');
+      const hiddenComment = await createComment(venus, postWithHiddenComment, 'hiddenneedle');
+      const postWithBannedComment = await createPost(luna, 'bannedneedle');
+      await createComment(bannedAuthor, postWithBannedComment, 'bannedneedle');
+      await luna.ban(bannedAuthor.username);
+
+      await dbAdapter.database.raw(`update comments set to_delete = true where uid = :uid`, {
+        uid: deletedComment.id,
+      });
+      await dbAdapter.database.raw(
+        `update comments set hide_type = :hideType, user_id = null where uid = :uid`,
+        { uid: hiddenComment.id, hideType: Comment.HIDDEN_ARCHIVED },
+      );
+
+      const cases = [
+        [postWithNoComments, 'nocommentsneedle'],
+        [postWithDeletedComment, 'deletedneedle'],
+        [postWithHiddenComment, 'hiddenneedle'],
+        [postWithBannedComment, 'bannedneedle'],
+      ];
+
+      try {
+        await Promise.all(
+          cases.map(async ([post, needle]) => {
+            // The post itself is searchable...
+            expect(await dbAdapter.search(needle, { viewerId: luna.id }), 'to equal', [post.id]);
+            // ...but not by the negated comment like: it has no visible comment to test
+            expect(
+              await dbAdapter.search(`${needle} in-comments: -cliked-by:luna`, {
+                viewerId: luna.id,
+              }),
+              'to be empty',
+            );
+          }),
+        );
+      } finally {
+        await luna.unban(bannedAuthor.username);
+        await Promise.all(cases.map(([post]) => post.destroy()));
+      }
+    });
   });
 
   describe('Search query complexity', () => {

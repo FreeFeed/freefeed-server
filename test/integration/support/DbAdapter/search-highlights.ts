@@ -24,7 +24,7 @@ describe('Search highlights', () => {
   const highlight = (
     query: string,
     { posts = [], comments = [], articles = [] }: HighlightInput = {},
-    options: { viewerId?: UUID | null } = {},
+    options: Parameters<typeof dbAdapter.getSearchHighlights>[2] = {},
   ) => dbAdapter.getSearchHighlights(query, { posts, comments, articles }, options);
 
   const postEntity = (post: TextEntity, omittedComments = 0): TextEntity => ({
@@ -173,6 +173,80 @@ describe('Search highlights', () => {
         }
       }),
     );
+  });
+
+  it('caps the number of matched comments by maxComments', async () => {
+    const [alice] = await createUsers(['alice']);
+    const post = await createPost(alice, 'Plain post');
+    const unrelated = await createComment(alice, post, 'unrelated');
+    const first = await createComment(alice, post, 'marker one');
+    const second = await createComment(alice, post, 'marker two');
+    const third = await createComment(alice, post, 'marker three');
+    const data = { comments: [unrelated, first, second, third].map(commentEntity) };
+
+    // Non-matching comments don't consume the limit
+    const all = await highlight('marker', data, { maxComments: 3 });
+    expect(all?.comments, 'to only have keys', [first.id, second.id, third.id]);
+
+    const capped = await highlight('marker', data, { maxComments: 2 });
+    expect(capped?.comments, 'to only have keys', [first.id, second.id]);
+
+    await expect(highlight('marker', data, { maxComments: 0 }), 'to be rejected');
+  });
+
+  it('counts omitted matches independently of the maxComments cap', async () => {
+    const [alice] = await createUsers(['alice']);
+    const post = await createPost(alice, 'Plain post');
+    const first = await createComment(alice, post, 'marker one');
+    const second = await createComment(alice, post, 'marker two');
+    const third = await createComment(alice, post, 'marker three');
+    await createComment(alice, post, 'folded marker one');
+    await createComment(alice, post, 'folded marker two');
+    const data = {
+      posts: [postEntity(post, 2)],
+      comments: [first, second, third].map(commentEntity),
+    };
+
+    const capped = await highlight('marker', data, { maxComments: 2 });
+    expect(capped?.comments, 'to only have keys', [first.id, second.id]);
+    expect(capped?.posts?.[post.id]?.omittedMatchedComments, 'to equal', 2);
+  });
+
+  it('counts omitted matches when no comments are serialized', async () => {
+    const [alice] = await createUsers(['alice']);
+    const post = await createPost(alice, 'Plain post');
+    await createComment(alice, post, 'marker one');
+    await createComment(alice, post, 'unrelated');
+    await createComment(alice, post, 'marker two');
+
+    const result = await highlight('marker', {
+      posts: [postEntity(post, 3)],
+      comments: [],
+    });
+    expect(result, 'to equal', { posts: { [post.id]: { omittedMatchedComments: 2 } } });
+  });
+
+  it('gives the same results with a shared search context', async () => {
+    const [alice, bob] = await createUsers(['alice', 'bob']);
+    const post = await createPost(alice, 'marker post');
+    const own = await createComment(bob, post, 'marker by bob');
+    const other = await createComment(alice, post, 'marker by alice');
+    const query = 'marker in-comments: author:me';
+    const viewerId = bob.id;
+    const data = { posts: [postEntity(post)], comments: [own, other].map(commentEntity) };
+    const searchContext = dbAdapter.prepareSearchContext(query, { viewerId });
+
+    const [postIds, accountIds, highlights] = await Promise.all([
+      dbAdapter.search(query, { viewerId, searchContext }),
+      dbAdapter.searchInAccounts(query, { viewerId, searchContext }),
+      highlight(query, data, { viewerId, searchContext }),
+    ]);
+
+    expect(postIds, 'to equal', [post.id]);
+    expect(postIds, 'to equal', await dbAdapter.search(query, { viewerId }));
+    expect(accountIds, 'to equal', await dbAdapter.searchInAccounts(query, { viewerId }));
+    expect(highlights?.comments, 'to only have keys', [own.id]);
+    expect(highlights, 'to equal', await highlight(query, data, { viewerId }));
   });
 
   it('highlights article title and digest independently', async () => {

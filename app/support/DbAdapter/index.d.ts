@@ -34,6 +34,7 @@ import {
   ArticleUpdateResult,
 } from '../../models/article';
 import type { SearchHighlights } from '../search/highlight-spans';
+import type { Token } from '../search/query-tokens';
 
 import type { UserStats } from './user-stats-dynamic';
 import type {
@@ -110,6 +111,18 @@ export type InvitationRecord = {
   recommendations: { users: string[]; groups: string[] };
   registrations_count: number;
   created_at: Date;
+};
+
+export type NotBannedSQLFabric = (
+  actionsTable: string,
+  postsTable?: string,
+  useIntBanIds?: boolean,
+) => string;
+
+export type SearchContext = {
+  parsedQuery: Token[];
+  getAccountsMap(): Promise<Record<string, User | Group | null>>;
+  getNotBannedSQLFabric(): Promise<NotBannedSQLFabric>;
 };
 
 export class DbAdapter {
@@ -318,6 +331,13 @@ export class DbAdapter {
   getUserNamedFeed(userId: UUID, feedName: string): Promise<Nullable<Timeline>>;
   getTimelinesByIntIds(intIds: number[]): Promise<Timeline[]>;
 
+  prepareSearchContext(
+    query: string,
+    options?: Partial<{
+      viewerId: UUID | null;
+      maxQueryComplexity: number;
+    }>,
+  ): SearchContext;
   search(
     query: string,
     options?: Partial<{
@@ -326,6 +346,7 @@ export class DbAdapter {
       offset: number;
       sort: 'bumped' | 'created';
       maxQueryComplexity: number;
+      searchContext: SearchContext | null;
     }>,
   ): Promise<UUID[]>;
   searchInAccounts(
@@ -333,6 +354,7 @@ export class DbAdapter {
     options?: Partial<{
       viewerId: UUID | null;
       maxQueryComplexity: number;
+      searchContext: SearchContext | null;
     }>,
   ): Promise<UUID[]>;
   getSearchHighlights(
@@ -345,6 +367,8 @@ export class DbAdapter {
     options?: Partial<{
       viewerId: UUID | null;
       maxQueryComplexity: number;
+      maxComments: number;
+      searchContext: SearchContext | null;
     }>,
   ): Promise<SearchHighlights | null>;
 
@@ -353,9 +377,7 @@ export class DbAdapter {
     viewerId?: UUID,
     options?: { postsTable: string; postAuthorsTable: string },
   ): Promise<string>;
-  notBannedActionsSQLFabric(
-    viewerId?: UUID,
-  ): Promise<(actionsTable: string, postsTable?: string, useIntBanIds?: boolean) => string>;
+  notBannedActionsSQLFabric(viewerId?: UUID): Promise<NotBannedSQLFabric>;
   isPostVisibleForViewer(postId: UUID, viewerId?: UUID): Promise<boolean>;
   getUsersWhoCanSeePost(postProps: { authorId: UUID; destFeeds: number[] }): Promise<List<UUID>>;
   isCommentBannedForViewer(commentId: UUID, viewerId?: UUID): Promise<number[] | null>;

@@ -1,14 +1,12 @@
 import { union, uniq } from 'lodash-es';
-import config from 'config';
 import pgFormat from 'pg-format';
 
-import { parseQuery, queryComplexity } from '../search/parser';
 import { IN_POSTS, IN_COMMENTS, InScope, SeqTexts, IN_CONTENT } from '../search/query-tokens';
 import { Comment } from '../../models';
 import { parseTSVector, parseTSQuery, evaluateTSQuery } from '../search/ts-eval';
 import { findHighlightSpans } from '../search/highlight-spans';
 
-import { sqlIn, sqlNotIn, andJoin, orJoin } from './utils';
+import { sqlIn, sqlNot, andJoin, orJoin } from './utils';
 import {
   walkInScope,
   isCondition,
@@ -19,6 +17,7 @@ import {
   namesToIds,
   isNonTrivialSQL,
   joinLines,
+  assertViewerForAuthConditions,
 } from './search';
 
 ///////////////////////////////////////////////////
@@ -33,23 +32,22 @@ const searchHighlightTrait = (superClass) =>
      *
      * Returns `null` without querying the DB when the query contains only
      * post-level filters or standalone negations that highlight no entities.
+     *
+     * At most `maxComments` matched comments (the oldest ones) are highlighted.
      */
     async getSearchHighlights(
       query,
       { posts = [], comments = [], articles = [] } = {},
-      { viewerId = null, maxQueryComplexity = config.search.maxQueryComplexity } = {},
+      { viewerId = null, maxQueryComplexity, maxComments = 500, searchContext } = {},
     ) {
-      const parsedQuery = parseQuery(query);
-
-      if (queryComplexity(parsedQuery) > maxQueryComplexity) {
-        throw new Error(`The search query is too complex, try to simplify it`);
+      if (!Number.isInteger(maxComments) || maxComments <= 0) {
+        throw new Error(`maxComments must be a positive integer`);
       }
 
-      if (!viewerId && parsedQuery.some((t) => isCondition(t, 'in-my'))) {
-        throw new Error(`Please sign in to use 'in-my:' filter`);
-      }
+      const { parsedQuery, getAccountsMap, getNotBannedSQLFabric } =
+        searchContext ?? this.prepareSearchContext(query, { viewerId, maxQueryComplexity });
 
-      const accountsMap = await this._getAccountsUsedInQuery(parsedQuery, viewerId);
+      assertViewerForAuthConditions(parsedQuery, viewerId);
 
       if (posts.length === 0 && comments.length === 0 && articles.length === 0) {
         return null;
@@ -60,23 +58,18 @@ const searchHighlightTrait = (superClass) =>
       const commentsOnly = (scope) => (scope & IN_CONTENT) === IN_COMMENTS;
       const inComments = (scope) => Boolean(scope & IN_COMMENTS);
 
-      const commonTextQuery = getTSQuery(parsedQuery, allContent);
-      const postsOnlyTextQuery = getTSQuery(parsedQuery, postsOnly);
-      const commentsOnlyTextQuery = getTSQuery(parsedQuery, commentsOnly);
-      const commonTextAuthors = namesToIds(getAuthorNames(parsedQuery, allContent), accountsMap);
-      const postTextAuthors = namesToIds(getAuthorNames(parsedQuery, postsOnly), accountsMap);
-      const commentTextAuthors = namesToIds(getAuthorNames(parsedQuery, commentsOnly), accountsMap);
-
+      // Decided without the accounts map: a query with nothing to highlight
+      // returns null without touching the DB.
       const hasPositiveCommonText = hasPositiveTextTerm(parsedQuery, allContent);
       const hasPositivePostsOnlyText = hasPositiveTextTerm(parsedQuery, postsOnly);
       const hasPositiveCommentsOnlyText = hasPositiveTextTerm(parsedQuery, commentsOnly);
       const hasPositiveCommonComment =
         hasPositiveCommonText ||
-        commonTextAuthors.inclusive ||
+        getAuthorNames(parsedQuery, allContent).inclusive ||
         hasPositiveCondition(parsedQuery, 'date', allContent);
       const hasPositiveCommentsOnly =
         hasPositiveCommentsOnlyText ||
-        commentTextAuthors.inclusive ||
+        getAuthorNames(parsedQuery, commentsOnly).inclusive ||
         hasPositiveCondition(parsedQuery, 'date', commentsOnly) ||
         hasPositiveCondition(parsedQuery, 'clikes', inComments) ||
         hasPositiveCondition(parsedQuery, 'cliked-by', inComments);
@@ -89,6 +82,15 @@ const searchHighlightTrait = (superClass) =>
       )) {
         return null;
       }
+
+      const accountsMap = await getAccountsMap();
+
+      const commonTextQuery = getTSQuery(parsedQuery, allContent);
+      const postsOnlyTextQuery = getTSQuery(parsedQuery, postsOnly);
+      const commentsOnlyTextQuery = getTSQuery(parsedQuery, commentsOnly);
+      const commonTextAuthors = namesToIds(getAuthorNames(parsedQuery, allContent), accountsMap);
+      const postTextAuthors = namesToIds(getAuthorNames(parsedQuery, postsOnly), accountsMap);
+      const commentTextAuthors = namesToIds(getAuthorNames(parsedQuery, commentsOnly), accountsMap);
 
       let parsedCommonQuery = null;
       let parsedPostsOnlyQuery = null;
@@ -119,6 +121,13 @@ const searchHighlightTrait = (superClass) =>
         .filter((post) => (post.omittedComments ?? 0) > 0)
         .map((post) => post.id);
 
+      // Resolve the ban-check SQL before starting any entity query, so no
+      // promise is left without a rejection handler while awaiting it.
+      const needsCommentHighlights =
+        (hasPositiveCommonComment || hasPositiveCommentsOnly) &&
+        (comments.length > 0 || foldedPostIds.length > 0);
+      const notBannedSQLFabric = needsCommentHighlights ? await getNotBannedSQLFabric() : null;
+
       const postCommonCondSQL = andJoin([
         commonTextQuery && `p.body_tsvector @@ ${commonTextQuery}`,
         commonTextAuthors && sqlIn('p.user_id', commonTextAuthors),
@@ -142,7 +151,7 @@ const searchHighlightTrait = (superClass) =>
                 `from posts p`,
                 `where`,
                 andJoin([
-                  sqlIn('p.uid', postIds),
+                  sqlUuidIn('p.uid', postIds),
                   orJoin([
                     hasPositiveCommonText && postCommonMatchSQL,
                     hasPositivePostsOnlyText && postPostsOnlyCondSQL,
@@ -160,7 +169,7 @@ const searchHighlightTrait = (superClass) =>
                 `from articles ar join posts p on p.uid = ar.post_id`,
                 `where`,
                 andJoin([
-                  sqlIn('ar.uid', articleIds),
+                  sqlUuidIn('ar.uid', articleIds),
                   'not ar.to_delete',
                   commonTextAuthors && sqlIn('p.user_id', commonTextAuthors),
                   contentDateSQL(parsedQuery, 'p.created_at', allContent),
@@ -182,11 +191,7 @@ const searchHighlightTrait = (superClass) =>
       let visibleCommentsPromise = Promise.resolve([]);
       let foldedCommentsPromise = Promise.resolve([]);
 
-      if (
-        (hasPositiveCommonComment || hasPositiveCommentsOnly) &&
-        (comments.length > 0 || foldedPostIds.length > 0)
-      ) {
-        const notBannedSQLFabric = await this.notBannedActionsSQLFabric(viewerId);
+      if (needsCommentHighlights) {
         commentVisibilitySQL = andJoin([
           'not c.to_delete',
           pgFormat('c.hide_type=%L', Comment.VISIBLE),
@@ -229,7 +234,7 @@ const searchHighlightTrait = (superClass) =>
             `) cc on true`,
           ]);
 
-        if (comments.length > 0 && (hasPositiveCommonComment || hasPositiveCommentsOnly)) {
+        if (comments.length > 0) {
           const selectBodyVector =
             hasPositiveCommonText || hasPositiveCommentsOnlyText
               ? `, c.body_tsvector::text as body_tsvector`
@@ -242,7 +247,13 @@ const searchHighlightTrait = (superClass) =>
               `join posts p on p.uid = c.post_id`,
               counterJoinSQL,
               `where`,
-              andJoin([sqlIn('c.uid', visibleCommentIds), commentVisibilitySQL, commentMatchSQL]),
+              andJoin([
+                sqlUuidIn('c.uid', visibleCommentIds),
+                commentVisibilitySQL,
+                commentMatchSQL,
+              ]),
+              `order by c.created_at, c.id`,
+              `limit ${maxComments}`,
             ]),
           );
         }
@@ -256,8 +267,8 @@ const searchHighlightTrait = (superClass) =>
               counterJoinSQL,
               `where`,
               andJoin([
-                sqlIn('c.post_id', foldedPostIds),
-                visibleCommentIds.length > 0 && sqlNotIn('c.uid', visibleCommentIds),
+                sqlUuidIn('c.post_id', foldedPostIds),
+                sqlUuidNotIn('c.uid', visibleCommentIds),
                 commentVisibilitySQL,
                 commentMatchSQL,
               ]),
@@ -361,6 +372,15 @@ const searchHighlightTrait = (superClass) =>
   };
 
 export default searchHighlightTrait;
+
+// Unlike `IN (...)`, a single array literal stays compact for long lists of UUIDs
+function sqlUuidIn(field, ids) {
+  return ids.length > 0 ? pgFormat(`${field} = any(%L::uuid[])`, `{${ids.join(',')}}`) : 'false';
+}
+
+function sqlUuidNotIn(field, ids) {
+  return sqlNot(sqlUuidIn(field, ids));
+}
 
 /** Returns true if any non-excluded text leaf exists within `scopeFilter`. */
 function hasPositiveTextTerm(tokens, scopeFilter) {

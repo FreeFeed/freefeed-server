@@ -255,6 +255,103 @@ describe('search:evaluateTSQuery', () => {
     );
   });
 
+  it('keeps a phrase span when intermediate exact lexemes are missing', () => {
+    expect(
+      evaluateTSQuery(parseTSVector("'a':1 'b':3 'c':4"), parse("'a' <2> 'b' <-> 'c'")),
+      'to equal',
+      [
+        { type: 'word', value: 'a' },
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'word', value: 'b' },
+            { type: 'word', value: 'c' },
+          ],
+        },
+      ],
+    );
+    expect(
+      evaluateTSQuery(parseTSVector("'a':1 'c':2 'b':3"), parse("'a' <2> 'b' <-> 'c'")),
+      'to be null',
+    );
+  });
+
+  it('evaluates negated alternatives inside phrases', () => {
+    expect(
+      evaluateTSQuery(parseTSVector("'cat':1 'bird':2"), parse("'cat' <-> (!'dog' | 'fish')")),
+      'to equal',
+      [{ type: 'word', value: 'cat' }],
+    );
+    expect(
+      evaluateTSQuery(parseTSVector("'cat':1 'dog':2"), parse("'cat' <-> (!'dog' | 'fish')")),
+      'to be null',
+    );
+    expect(
+      evaluateTSQuery(parseTSVector("'cat':1 'fish':2"), parse("'cat' <-> (!'dog' | 'fish')")),
+      'to equal',
+      [
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'word', value: 'cat' },
+            { type: 'word', value: 'fish' },
+          ],
+        },
+      ],
+    );
+    expect(evaluateTSQuery(parseTSVector("'cat':1"), parse("!'a' <-> !'b'")), 'to equal', []);
+    expect(evaluateTSQuery(parseTSVector("'a':1 'b':2"), parse("!'a' <-> !'b'")), 'to equal', []);
+  });
+
+  it('keeps both branches when both negated alternatives match a phrase', () => {
+    expect(
+      evaluateTSQuery(
+        parseTSVector("'cat':1 '=cat':1 'fish':2 '=fish':2"),
+        parse("(!'dog' | 'cat') <-> (!'bird' | 'fish')"),
+      ),
+      'to equal',
+      [
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'word', value: 'cat' },
+            { type: 'word', value: 'fish' },
+          ],
+        },
+      ],
+    );
+  });
+
+  it('aligns OR alternatives of different phrase widths like PostgreSQL', () => {
+    const vector = parseTSVector("'cat':1 'bird':3 'red':5 'fox':6");
+
+    for (const query of [
+      "('cat' | ('red' <-> 'fox')) <-> 'bird'",
+      "(('red' <-> 'fox') | 'cat') <-> 'bird'",
+    ]) {
+      expect(evaluateTSQuery(vector, parse(query)), 'to equal', [
+        { type: 'word', value: 'cat' },
+        { type: 'word', value: 'bird' },
+      ]);
+    }
+  });
+
+  it('keeps repeated words at different positions when zero-distance terms merge', () => {
+    expect(
+      evaluateTSQuery(parseTSVector("'foo':1,2 '=foo':1,2"), parse("'foo' <-> 'foo' <0> 'foo'")),
+      'to equal',
+      [
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'word', value: 'foo' },
+            { type: 'word', value: 'foo' },
+          ],
+        },
+      ],
+    );
+  });
+
   it('extracts hashtags, mentions, UUIDs, and prefix matches', () => {
     const id = '123e4567-e89b-12d3-a456-426614174000';
     const vector = parseTSVector(
@@ -282,6 +379,56 @@ describe('search:evaluateTSQuery', () => {
   it('resolves a plain word inside a hashtag to its exact word', () => {
     const vector = parseTSVector("'#foobar':1 '=bar':2 '=foo':1 'bar':2 'foo':1");
     expect(evaluateTSQuery(vector, parse("'foo'")), 'to equal', [{ type: 'word', value: 'foo' }]);
+  });
+
+  it('does not multiply runs when OR alternatives match the same word', () => {
+    const positions = Array.from({ length: 256 }, (_, i) => i + 1).join(',');
+    const vector = parseTSVector(`'=xxxx':${positions} 'xxxx':${positions}`);
+    const query = Array(15).fill("( 'xxx':* | 'xxxx':* )").join(' <-> ');
+
+    expect(evaluateTSQuery(vector, parse(query)), 'to equal', [
+      { type: 'phrase', parts: Array(15).fill({ type: 'word', value: 'xxxx' }) },
+    ]);
+  });
+
+  it('prefers a hashtag over its plain word regardless of the order of alternatives', () => {
+    const vector = parseTSVector("'#cats':1 '=cats':1 '=sleep':2");
+
+    for (const alternatives of ["'=cats' | '#cats'", "'#cats' | '=cats'"]) {
+      expect(evaluateTSQuery(vector, parse(`( ${alternatives} ) <-> '=sleep'`)), 'to equal', [
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'hashtag', value: '#cats' },
+            { type: 'word', value: 'sleep' },
+          ],
+        },
+      ]);
+    }
+  });
+
+  it('gives up on highlighting when a phrase exceeds the run limit', () => {
+    const vector = parseTSVector("'=bar':2,4 '=foo':1,3");
+    const query = parse("'=foo' <-> '=bar'");
+
+    expect(evaluateTSQuery(vector, query, 1), 'to equal', []);
+    expect(evaluateTSQuery(vector, query, 2), 'to equal', [
+      {
+        type: 'phrase',
+        parts: [
+          { type: 'word', value: 'foo' },
+          { type: 'word', value: 'bar' },
+        ],
+      },
+    ]);
+  });
+
+  it('does not turn an exceeded run limit inside a negated phrase into a match', () => {
+    const vector = parseTSVector("'=bar':2,4 '=foo':1,3");
+    const query = parse("'=foo' & !( '=foo' <-> '=bar' )");
+
+    expect(evaluateTSQuery(vector, query, 1), 'to equal', []);
+    expect(evaluateTSQuery(vector, query, 2), 'to be null');
   });
 
   it('returns null for null and non-matching queries', () => {

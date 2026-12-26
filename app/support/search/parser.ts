@@ -217,21 +217,24 @@ export function parseQuery(query: string, { minPrefixLength }: ParseQueryOptions
   // Special cases: clikes and cliked-by conditions require comment scope.
   let currentExplicitScope: Scope | null = null;
   let needsImplicitCommentScope = false;
+  let write = 0;
 
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-
+  for (const token of tokens) {
     if (token instanceof ScopeStart) {
       currentExplicitScope = token.scope;
     } else if (token instanceof Condition && ['clikes', 'cliked-by'].includes(token.condition)) {
       if (currentExplicitScope === null) {
         needsImplicitCommentScope = true;
       } else if (currentExplicitScope !== IN_COMMENTS) {
-        tokens.splice(i, 1);
-        i--;
+        // Discard the condition by not copying it
+        continue;
       }
     }
+
+    tokens[write++] = token;
   }
+
+  tokens.length = write;
 
   if (needsImplicitCommentScope) {
     tokens.unshift(new ScopeStart(IN_COMMENTS));

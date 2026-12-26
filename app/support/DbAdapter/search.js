@@ -25,12 +25,57 @@ import { sqlIn, sqlIntarrayIn, andJoin, orJoin, sqlNot } from './utils';
  * @typedef {import('../types').UUID} UUID
  */
 
+// Conditions whose arguments are account usernames
+const conditionsWithAccNames = [
+  'in',
+  'commented-by',
+  'liked-by',
+  'cliked-by',
+  'from',
+  'author',
+  'to',
+];
+
 ///////////////////////////////////////////////////
 // Search
 ///////////////////////////////////////////////////
 
 const searchTrait = (superClass) =>
   class extends superClass {
+    /**
+     * Parses and validates a search query, so that several search methods can
+     * share the parsed tokens and the DB lookups they need. The lookups are lazy
+     * and performed at most once. The context is bound to `viewerId`, so it must
+     * only be passed to the methods called with the same viewer.
+     *
+     * @param {string} query
+     * @param {Object} options
+     * @param {UUID|null} options.viewerId
+     * @param {number} options.maxQueryComplexity
+     * @returns {import('./index').SearchContext}
+     */
+    prepareSearchContext(
+      query,
+      { viewerId = null, maxQueryComplexity = config.search.maxQueryComplexity } = {},
+    ) {
+      const parsedQuery = parseQuery(query);
+
+      if (queryComplexity(parsedQuery) > maxQueryComplexity) {
+        throw invalidQueryError(`The search query is too complex, try to simplify it`);
+      }
+
+      let accountsMap = null;
+      let notBannedSQLFabric = null;
+
+      return {
+        parsedQuery,
+        // Note that this call also replaces 'me' with the viewer's username in parsedQuery
+        getAccountsMap: () => (accountsMap ??= this._getAccountsUsedInQuery(parsedQuery, viewerId)),
+        getNotBannedSQLFabric: () =>
+          (notBannedSQLFabric ??= this.notBannedActionsSQLFabric(viewerId)),
+      };
+    }
+
     async search(
       query,
       {
@@ -38,18 +83,14 @@ const searchTrait = (superClass) =>
         limit = 30,
         offset = 0,
         sort = 'bumped',
-        maxQueryComplexity = config.search.maxQueryComplexity,
+        maxQueryComplexity,
+        searchContext,
       } = {},
     ) {
-      const parsedQuery = parseQuery(query);
+      const { parsedQuery, getAccountsMap, getNotBannedSQLFabric } =
+        searchContext ?? this.prepareSearchContext(query, { viewerId, maxQueryComplexity });
 
-      if (queryComplexity(parsedQuery) > maxQueryComplexity) {
-        throw new Error(`The search query is too complex, try to simplify it`);
-      }
-
-      if (!viewerId && parsedQuery.some((t) => isCondition(t, 'in-my'))) {
-        throw new Error(`Please sign in to use 'in-my:' filter`);
-      }
+      assertViewerForAuthConditions(parsedQuery, viewerId);
 
       let hasContentTokens = false;
       let hasAccountTokens = false;
@@ -67,7 +108,7 @@ const searchTrait = (superClass) =>
       }
 
       // Map from username to User/Group object (or null)
-      const accountsMap = await this._getAccountsUsedInQuery(parsedQuery, viewerId);
+      const accountsMap = await getAccountsMap();
 
       const allContent = (scope) => (scope & IN_CONTENT) === IN_CONTENT;
       const postsOnly = (scope) => (scope & IN_CONTENT) === IN_POSTS;
@@ -197,7 +238,7 @@ const searchTrait = (superClass) =>
       let commentsRestrictionSQL = 'true';
 
       if (useCommentsTable) {
-        const notBannedSQLFabric = await this.notBannedActionsSQLFabric(viewerId);
+        const notBannedSQLFabric = await getNotBannedSQLFabric();
         commentsRestrictionSQL = andJoin([
           'not c.to_delete',
           pgFormat('c.hide_type=%L', Comment.VISIBLE),
@@ -229,6 +270,10 @@ const searchTrait = (superClass) =>
         postsRestrictionsSQL,
         postCountersSQL,
         commentCountersSQL,
+        // The comment_likes table is joined via the (LEFT JOINed) comments table, so a post
+        // without visible comments would otherwise have the same aggregate as a visible
+        // comment without likes
+        useCLikesTable && 'c.id is not null',
         postsPrivacySQL,
       ]);
 
@@ -279,17 +324,12 @@ const searchTrait = (superClass) =>
      * @param {Object} options
      * @param {UUID|null} options.viewerId
      * @param {number} options.maxQueryComplexity
+     * @param {import('./index').SearchContext} [options.searchContext]
      * @returns {Promise<UUID[]>}
      */
-    async searchInAccounts(
-      query,
-      { viewerId = null, maxQueryComplexity = config.search.maxQueryComplexity } = {},
-    ) {
-      const parsedQuery = parseQuery(query);
-
-      if (queryComplexity(parsedQuery) > maxQueryComplexity) {
-        throw new Error(`The search query is too complex, try to simplify it`);
-      }
+    async searchInAccounts(query, { viewerId = null, maxQueryComplexity, searchContext } = {}) {
+      const { parsedQuery } =
+        searchContext ?? this.prepareSearchContext(query, { viewerId, maxQueryComplexity });
 
       // Collecting text query parts. This part is for the screennames and
       // descriptions, we treat them as regular texts.
@@ -399,16 +439,6 @@ const searchTrait = (superClass) =>
     }
 
     async _getAccountsUsedInQuery(parsedQuery, viewerId) {
-      const conditionsWithAccNames = [
-        'in',
-        'commented-by',
-        'liked-by',
-        'cliked-by',
-        'from',
-        'author',
-        'to',
-      ];
-
       // Map from username to User/Group object (or null)
       const accounts = { me: viewerId && (await this.getFeedOwnerById(viewerId)) };
 
@@ -417,7 +447,7 @@ const searchTrait = (superClass) =>
       for (const token of parsedQuery) {
         if (token instanceof Condition && conditionsWithAccNames.includes(token.condition)) {
           if (!viewerId && token.args.includes('me')) {
-            throw new Error(`Please sign in to use 'me' as username`);
+            throw invalidQueryError(`Please sign in to use 'me' as username`);
           }
 
           token.args = token.args.map((n) => (n === 'me' ? accounts.me.username : n));
@@ -540,6 +570,11 @@ const searchTrait = (superClass) =>
 
 export default searchTrait;
 
+/** An error caused by the user's search query, not by a server failure */
+function invalidQueryError(message) {
+  return Object.assign(new Error(message), { code: 'INVALID_SEARCH_QUERY' });
+}
+
 function walkWithScope(tokens, action) {
   let currentScope = IN_ALL;
 
@@ -564,6 +599,31 @@ export function walkInScope(tokens, scopeFilter, action) {
 
 export function isCondition(token, condition) {
   return token instanceof Condition && token.condition === condition;
+}
+
+/**
+ * The 'in-my:' filter and the 'me' username refer to the signed in viewer, so
+ * they require a viewer. They do not affect the account search.
+ */
+export function assertViewerForAuthConditions(parsedQuery, viewerId) {
+  if (viewerId) {
+    return;
+  }
+
+  if (parsedQuery.some((t) => isCondition(t, 'in-my'))) {
+    throw invalidQueryError(`Please sign in to use 'in-my:' filter`);
+  }
+
+  if (
+    parsedQuery.some(
+      (t) =>
+        t instanceof Condition &&
+        conditionsWithAccNames.includes(t.condition) &&
+        t.args.includes('me'),
+    )
+  ) {
+    throw invalidQueryError(`Please sign in to use 'me' as username`);
+  }
 }
 
 export function getTSQuery(tokens, scopeFilter) {

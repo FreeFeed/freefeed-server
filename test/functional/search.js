@@ -313,6 +313,24 @@ describe('SearchController', () => {
       expectHighlightedText(articleDigest, highlights.articles[article.id].digest, 'quasar');
     });
 
+    it('highlights results of a query with the "me" username', async () => {
+      const post = await funcTestHelper.justCreatePost(luna, 'selfmatch post');
+      const comment = await funcTestHelper.justCreateComment(mars, post.id, 'selfmatch reply');
+
+      const result = await funcTestHelper.performSearch(mars, 'selfmatch in-comments: author:me');
+
+      expect(
+        result.posts.map((p) => p.id),
+        'to equal',
+        [post.id],
+      );
+      expectHighlightedText(
+        'selfmatch reply',
+        result.searchHighlights.comments[comment.id].body,
+        'selfmatch',
+      );
+    });
+
     it('counts matching folded comments', async () => {
       const post = await funcTestHelper.justCreatePost(luna, 'Folded thread');
 
@@ -430,6 +448,37 @@ describe('SearchController', () => {
         expect(Object.keys(postResult.searchHighlights.comments), 'to have length', 3);
       } finally {
         await funcTestHelper.unbanUser(venus, mars);
+      }
+    });
+
+    it('returns search results without highlights when highlighting fails', async () => {
+      const post = await funcTestHelper.justCreatePost(luna, 'fallbackword post');
+      const { getSearchHighlights } = dbAdapter;
+      dbAdapter.getSearchHighlights = () => Promise.reject(new Error('highlight failed'));
+
+      try {
+        const searchResponse = await funcTestHelper.performRequest('/v2/search?qs=fallbackword', {
+          headers: funcTestHelper.authHeaders(luna),
+        });
+        expect(searchResponse.status, 'to equal', 200);
+        const searchResult = await searchResponse.json();
+        expect(
+          searchResult.posts.map((p) => p.id),
+          'to equal',
+          [post.id],
+        );
+        expect(searchResult, 'not to have property', 'searchHighlights');
+
+        const postResponse = await funcTestHelper.performRequest(
+          `/v2/posts/${post.id}?qs=fallbackword`,
+          { headers: funcTestHelper.authHeaders(luna) },
+        );
+        expect(postResponse.status, 'to equal', 200);
+        const postResult = await postResponse.json();
+        expect(postResult.posts.id, 'to equal', post.id);
+        expect(postResult, 'not to have property', 'searchHighlights');
+      } finally {
+        dbAdapter.getSearchHighlights = getSearchHighlights;
       }
     });
 

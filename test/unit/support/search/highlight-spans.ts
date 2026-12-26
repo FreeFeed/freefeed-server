@@ -49,6 +49,59 @@ describe('search:normalizeWithMap', () => {
     expect(leadingResult.starts.length, 'to equal', leadingResult.normalized.length);
     expect(findHighlightSpans(leadingMark, [{ type: 'word', value: 'cat' }]), 'to equal', [[1, 4]]);
   });
+
+  it('uses whole-string normalization for Greek final sigma and Hangul Jamo', () => {
+    const greek = 'ΟΣ';
+    const greekResult = normalizeWithMap(greek);
+    expect(greekResult.normalized, 'to equal', normalizeText(greek));
+    expect(greekResult.normalized, 'to equal', 'ος');
+    expect(greekResult.starts, 'to equal', [0, 1]);
+    expect(greekResult.ends, 'to equal', [1, 2]);
+    expect(findHighlightSpans(greek, [{ type: 'word', value: 'ος' }]), 'to equal', [[0, 2]]);
+
+    const jamo = '\u1100\u1161\u11A8';
+    const jamoResult = normalizeWithMap(jamo);
+    expect(jamoResult.normalized, 'to equal', normalizeText(jamo));
+    expect(jamoResult.normalized, 'to equal', '각');
+    expect(jamoResult.starts, 'to equal', [0]);
+    expect(jamoResult.ends, 'to equal', [3]);
+    expect(findHighlightSpans(jamo, [{ type: 'word', value: '각' }]), 'to equal', [[0, 3]]);
+
+    const compatJamo = '\uFFA1\u1161';
+    const compatResult = normalizeWithMap(compatJamo);
+    expect(compatResult.normalized, 'to equal', normalizeText(compatJamo));
+    expect(compatResult.normalized, 'to equal', '가');
+    expect(compatResult.starts, 'to equal', [0]);
+    expect(compatResult.ends, 'to equal', [2]);
+    expect(findHighlightSpans(compatJamo, [{ type: 'word', value: '가' }]), 'to equal', [[0, 2]]);
+
+    const withEmoji = `😀 ${compatJamo}`;
+    const withEmojiResult = normalizeWithMap(withEmoji);
+    expect(withEmojiResult.normalized, 'to equal', '😀 가');
+    expect(withEmojiResult.starts, 'to equal', [0, 0, 2, 3]);
+    expect(withEmojiResult.ends, 'to equal', [2, 2, 3, 5]);
+    expect(findHighlightSpans(withEmoji, [{ type: 'word', value: '가' }]), 'to equal', [[3, 5]]);
+  });
+
+  it('aligns partially composed Hangul Jamo before a following word', () => {
+    const text = '\uAC00\u3133 cat';
+    const result = normalizeWithMap(text);
+    expect(result.normalized, 'to equal', '갃 cat');
+    expect(result.starts, 'to equal', [0, 2, 3, 4, 5]);
+    expect(result.ends, 'to equal', [2, 3, 4, 5, 6]);
+
+    const spans = findHighlightSpans(text, [{ type: 'word', value: 'cat' }]);
+    expect(spans, 'to equal', [[3, 6]]);
+    expect(text.slice(...spans[0]), 'to equal', 'cat');
+  });
+
+  it('maps ligature expansion to one raw cluster before a following word', () => {
+    const text = 'ﬃ cat';
+    const result = normalizeWithMap(text);
+    expect(result.normalized, 'to equal', 'ffi cat');
+    expect(result.starts.slice(0, 5), 'to equal', [0, 0, 0, 1, 2]);
+    expect(result.ends.slice(0, 5), 'to equal', [1, 1, 1, 2, 3]);
+  });
 });
 
 describe('search:findHighlightSpans', () => {
@@ -165,6 +218,79 @@ describe('search:findHighlightSpans', () => {
       [0, 3],
       [8, 8 + url.length],
     ]);
+  });
+
+  it('finds overlapping occurrences of phrases', () => {
+    expect(
+      findHighlightSpans('cat cat cat', [
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'word', value: 'cat' },
+            { type: 'word', value: 'cat' },
+          ],
+        },
+      ]),
+      'to equal',
+      [[0, 11]],
+    );
+  });
+
+  it('enforces hashtag and mention boundaries inside phrases', () => {
+    expect(
+      findHighlightSpans('@alice smith and @alice-smith', [
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'mention', value: '@alice' },
+            { type: 'word', value: 'smith' },
+          ],
+        },
+      ]),
+      'to equal',
+      [[0, 12]],
+    );
+    expect(
+      findHighlightSpans('#foo bar and #foo_bar', [
+        {
+          type: 'phrase',
+          parts: [
+            { type: 'hashtag', value: '#foo' },
+            { type: 'word', value: 'bar' },
+          ],
+        },
+      ]),
+      'to equal',
+      [[0, 8]],
+    );
+  });
+
+  it('tokenizes links on normalized text and maps them back to raw offsets', () => {
+    const text = '😀 example．com/cats';
+    expect(findHighlightSpans(text, [{ type: 'word', value: 'cats' }]), 'to equal', [[3, 19]]);
+    expect(findHighlightSpans(text, [{ type: 'word', value: 'example' }]), 'to equal', [[3, 19]]);
+  });
+
+  it('merges genuinely adjacent touching ranges and maps ligature expansions', () => {
+    expect(
+      findHighlightSpans('㏂b', [
+        { type: 'word', value: 'a' },
+        { type: 'word', value: 'b' },
+      ]),
+      'to equal',
+      [[0, 2]],
+    );
+    expect(
+      findHighlightSpans('ﬃ cat', [
+        { type: 'word', value: 'ffi' },
+        { type: 'word', value: 'cat' },
+      ]),
+      'to equal',
+      [
+        [0, 1],
+        [2, 5],
+      ],
+    );
   });
 
   it('merges overlapping and adjacent ranges', () => {
