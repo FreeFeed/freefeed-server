@@ -62,6 +62,12 @@ describe('Search by file types', () => {
     expect(postIds, 'to equal', [posts[2].id]);
   });
 
+  it('should include posts without attachments in negative file type searches', async () => {
+    expect(await dbAdapter.search('-has:images'), 'to equal', [posts[2].id]);
+    expect(await dbAdapter.search('-has:audio'), 'to equal', [posts[2].id, posts[0].id]);
+    expect(await dbAdapter.search('-has:jpg'), 'to equal', [posts[2].id, posts[1].id]);
+  });
+
   it('should search posts with images', async () => {
     const postIds = await dbAdapter.search('has:images');
     expect(postIds, 'to equal', [posts[1].id, posts[0].id]);

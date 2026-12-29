@@ -43,6 +43,7 @@ import appTokensTrait from './app-tokens';
 import externalAuthTrait from './external-auth';
 import serverInfoTrait from './server-info';
 import searchTrait from './search';
+import searchHighlightTrait from './search-highlight';
 import { withDbHelpers } from './db-helpers';
 import nowTrait from './now';
 import jobsTrait from './jobs';
@@ -178,6 +179,7 @@ export const DbAdapter = _.flow([
   externalAuthTrait,
   serverInfoTrait,
   searchTrait,
+  searchHighlightTrait,
   nowTrait,
   jobsTrait,
   authSessionsTrait,

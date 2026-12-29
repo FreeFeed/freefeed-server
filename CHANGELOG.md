@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.34.0] - Not released
+
+## [2.33.1] - 2026-12-25
+
+### Added
+- Time limits for the `ffprobe` and `ffmpeg` processes, configurable via
+  `config.attachments.mediaToolTimeouts`. Previously, a hung process could block
+  the processing of all videos, because only one video is processed at a time.
+- Added server-side [search highlighting](doc/search-highlighting.md) returning
+  `searchHighlights` on `GET /v2/search` and `GET /v2/posts/:postId?qs=...` with
+  UTF-16 `[start, end)` match ranges for posts, comments, and linked articles,
+  whole-comment match markers for comment-selecting operators, and
+  `omittedMatchedComments` counts for folded threads.
+
+### Fixed
+- Fixed several search query filtering bugs: scoped text, author (`by:`/`author:`),
+  and date operators now apply consistently across posts, comments, and articles;
+  posts whose only comments are deleted, hidden, or from banned authors remain
+  searchable by post body; account-only queries (`in-users:`/`in-accounts:`) no
+  longer return all posts; `in-my:discussions` no longer overrides other feed
+  filters; negative attachment (`-has:`) and comment like (`-cliked-by:`) filters
+  now include posts without attachments and comments without likes; and multiple
+  `clikes:`/`cliked-by:` conditions in one query are properly scoped to comments.
+
 ## [2.33.1] - 2026-12-25
 
 ### Added

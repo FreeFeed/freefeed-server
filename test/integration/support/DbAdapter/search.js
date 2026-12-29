@@ -153,6 +153,10 @@ describe('Search', () => {
             filter: (p) => p.userId === venus.id,
           },
           {
+            query: 'in-users: luna in-body: luna',
+            filter: (p) => p.userId === luna.id,
+          },
+          {
             query: 'in-comment: luna',
             filter: (p) => p.userId === luna.id,
           },
@@ -337,6 +341,30 @@ describe('Search', () => {
             filter: () => true,
             comment: 'Mars commented everything',
           },
+          {
+            query: 'in-users: luna',
+            filter: () => false,
+          },
+          {
+            query: 'in-users: cat',
+            filter: () => false,
+          },
+          {
+            query: 'in-users: cat from:luna',
+            filter: (p) => p.userId === luna.id,
+          },
+          {
+            query: 'from:luna in-users: cat',
+            filter: (p) => p.userId === luna.id,
+          },
+          {
+            query: 'in-users:luna',
+            filter: () => false,
+          },
+          {
+            query: 'in-accounts: luna',
+            filter: () => false,
+          },
         ]);
       });
 
@@ -402,7 +430,7 @@ describe('Search', () => {
           let postsToLike, postsToSave;
           before(async () => {
             postsToLike = [posts[4], posts[3]];
-            postsToSave = [posts[5], posts[2]];
+            postsToSave = [posts[5], posts[1]];
             await luna.subscribeTo(mars);
             await Promise.all(postsToLike.map((post) => post.addLike(luna)));
             await Promise.all(postsToSave.map((post) => post.save(luna.id)));
@@ -442,6 +470,27 @@ describe('Search', () => {
                 (p.userId === luna.id || postsToLike.map((p1) => p1.id).includes(p.id)) &&
                 /mars/.test(p.body),
               comment: 'word with filter',
+            },
+            {
+              query: 'in:mars in-my:discussions',
+              viewerName: 'luna',
+              filter: (p) =>
+                p.userId === mars.id &&
+                (p.userId === luna.id || postsToLike.map((p1) => p1.id).includes(p.id)),
+            },
+            {
+              query: 'in-my:saves in-my:discussions',
+              viewerName: 'luna',
+              filter: (p) =>
+                postsToSave.some((saved) => saved.id === p.id) &&
+                (p.userId === luna.id || postsToLike.some((liked) => liked.id === p.id)),
+            },
+            {
+              query: 'in-my:discussions -in:luna',
+              viewerName: 'luna',
+              filter: (p) =>
+                (p.userId === luna.id || postsToLike.some((liked) => liked.id === p.id)) &&
+                p.userId !== luna.id,
             },
             {
               query: 'in-my:something',
@@ -773,6 +822,63 @@ describe('Search', () => {
       const postIds = await dbAdapter.search('mars comment -cliked-by:luna');
       expect(postIds, 'to equal', [posts[1].id]);
     });
+
+    it('should include a matching comment with no likes for the excluded user', async () => {
+      const postIds = await dbAdapter.search('in-comments: author:mars -cliked-by:luna');
+      expect(postIds, 'to equal', [posts[1].id]);
+    });
+
+    it('should include a matching comment with zero likes', async () => {
+      const postIds = await dbAdapter.search('in-comments: author:luna -cliked-by:venus');
+      expect(postIds, 'to equal', [posts[1].id, posts[0].id]);
+    });
+
+    it('should not return posts without visible comments', async () => {
+      const [bannedAuthor] = await createUsers(['clikesbanned']);
+
+      const postWithNoComments = await createPost(luna, 'nocommentsneedle');
+      const postWithDeletedComment = await createPost(luna, 'deletedneedle');
+      const deletedComment = await createComment(venus, postWithDeletedComment, 'deletedneedle');
+      const postWithHiddenComment = await createPost(luna, 'hiddenneedle');
+      const hiddenComment = await createComment(venus, postWithHiddenComment, 'hiddenneedle');
+      const postWithBannedComment = await createPost(luna, 'bannedneedle');
+      await createComment(bannedAuthor, postWithBannedComment, 'bannedneedle');
+      await luna.ban(bannedAuthor.username);
+
+      await dbAdapter.database.raw(`update comments set to_delete = true where uid = :uid`, {
+        uid: deletedComment.id,
+      });
+      await dbAdapter.database.raw(
+        `update comments set hide_type = :hideType, user_id = null where uid = :uid`,
+        { uid: hiddenComment.id, hideType: Comment.HIDDEN_ARCHIVED },
+      );
+
+      const cases = [
+        [postWithNoComments, 'nocommentsneedle'],
+        [postWithDeletedComment, 'deletedneedle'],
+        [postWithHiddenComment, 'hiddenneedle'],
+        [postWithBannedComment, 'bannedneedle'],
+      ];
+
+      try {
+        await Promise.all(
+          cases.map(async ([post, needle]) => {
+            // The post itself is searchable...
+            expect(await dbAdapter.search(needle, { viewerId: luna.id }), 'to equal', [post.id]);
+            // ...but not by the negated comment like: it has no visible comment to test
+            expect(
+              await dbAdapter.search(`${needle} in-comments: -cliked-by:luna`, {
+                viewerId: luna.id,
+              }),
+              'to be empty',
+            );
+          }),
+        );
+      } finally {
+        await luna.unban(bannedAuthor.username);
+        await Promise.all(cases.map(([post]) => post.destroy()));
+      }
+    });
   });
 
   describe('Search query complexity', () => {
@@ -832,5 +938,83 @@ describe('Search', () => {
       const ids = await dbAdapter.search('in-comments: by:mars');
       await expect(ids, 'to equal', [venusPost.id, lunaPost.id]);
     });
+
+    it('should apply scoped authorship filters across union branches', async () => {
+      const alice = await createUsers(['alice']).then(([user]) => user);
+      const bob = await createUsers(['bob']).then(([user]) => user);
+      const alicePost = await createPost(alice, 'cat in the body');
+      await createComment(alice, alicePost, 'cat in comments');
+      const bobPost = await createPost(bob, 'bob body');
+      await createComment(alice, bobPost, 'cat comment');
+
+      expect(await dbAdapter.search('cat in-comments: author:alice'), 'to equal', [
+        bobPost.id,
+        alicePost.id,
+      ]);
+      expect(await dbAdapter.search('in-body: cat in-comments: author:alice'), 'to equal', [
+        alicePost.id,
+      ]);
+      expect(await dbAdapter.search('from:bob in-comments: author:alice'), 'to equal', [
+        bobPost.id,
+      ]);
+      expect(await dbAdapter.search('cat in-body: author:alice'), 'to equal', [alicePost.id]);
+      expect(await dbAdapter.search('in-comments: cat in-body: author:alice'), 'to equal', [
+        alicePost.id,
+      ]);
+      expect(await dbAdapter.search('in-users: alice'), 'to be empty');
+      expect(await dbAdapter.search('in-users:alice'), 'to be empty');
+      expect(await dbAdapter.search('in-accounts: alice'), 'to be empty');
+      expect(await dbAdapter.search('in-users: alice in-body: cat'), 'to equal', [alicePost.id]);
+    });
   });
+});
+
+describe('Search comment visibility', () => {
+  /* eslint-disable no-await-in-loop */
+  it('keeps post body matches when their only comment is deleted, hidden, or from a banned author', async () => {
+    await cleanDB($pg_database);
+    const [owner, deletedAuthor, hiddenAuthor, bannedAuthor] = await createUsers([
+      'owner',
+      'deletedauthor',
+      'hiddenauthor',
+      'bannedauthor',
+    ]);
+    const cases = [
+      ['deletedneedle', 'deletedsecret', deletedAuthor, 'to_delete = true'],
+      [
+        'hiddenneedle',
+        'hiddensecret',
+        hiddenAuthor,
+        `hide_type = ${Comment.HIDDEN_ARCHIVED}, user_id = null`,
+      ],
+      ['bannedneedle', 'bannedsecret', bannedAuthor, null],
+    ];
+    const postIds = [];
+
+    for (const [body, commentText, author, restriction] of cases) {
+      const post = await createPost(owner, body);
+      postIds.push(post.id);
+      const comment = new Comment({ body: commentText, userId: author.id, postId: post.id });
+      await comment.create();
+
+      if (restriction) {
+        await dbAdapter.database.raw(`update comments set ${restriction} where uid = :uid`, {
+          uid: comment.id,
+        });
+      }
+    }
+
+    await owner.ban(bannedAuthor.username);
+
+    for (let i = 0; i < cases.length; i++) {
+      const [body, commentText] = cases[i];
+      expect(await dbAdapter.search(body, { viewerId: owner.id }), 'to equal', [postIds[i]]);
+      expect(await dbAdapter.search(commentText, { viewerId: owner.id }), 'to be empty');
+      expect(
+        await dbAdapter.search(`in-comments: ${commentText}`, { viewerId: owner.id }),
+        'to be empty',
+      );
+    }
+  });
+  /* eslint-enable no-await-in-loop */
 });

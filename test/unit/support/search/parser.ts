@@ -8,6 +8,7 @@ import {
   InScope,
   IN_COMMENTS,
   IN_POSTS,
+  IN_ACCOUNTS,
   SeqTexts,
 } from '../../../../app/support/search/query-tokens';
 import { parseQuery, queryComplexity } from '../../../../app/support/search/parser';
@@ -168,6 +169,42 @@ describe('search:parseQuery', () => {
       result: [new ScopeStart(IN_POSTS), seqTexts(new Text(false, false, 'foobar'))],
     },
     {
+      query: 'in-body: foobar clikes:>=1 clikes:<=5',
+      comment: 'all clikes conditions are removed from body scope',
+      result: [new ScopeStart(IN_POSTS), seqTexts(new Text(false, false, 'foobar'))],
+    },
+    {
+      query: 'in-body: foobar cliked-by:john cliked-by:jane',
+      comment: 'all cliked-by conditions are removed from body scope',
+      result: [new ScopeStart(IN_POSTS), seqTexts(new Text(false, false, 'foobar'))],
+    },
+    {
+      query: 'clikes:>=1 in-body: foobar clikes:<=5',
+      comment: 'clikes conditions follow their preceding explicit scope',
+      result: [
+        new ScopeStart(IN_COMMENTS),
+        new Condition(false, 'clikes', ['1', '']),
+        new ScopeStart(IN_POSTS),
+        seqTexts(new Text(false, false, 'foobar')),
+      ],
+    },
+    {
+      query: 'in-body: foobar clikes:1 in-comments: baz clikes:2',
+      comment: 'clikes conditions follow their preceding explicit scope',
+      result: [
+        new ScopeStart(IN_POSTS),
+        seqTexts(new Text(false, false, 'foobar')),
+        new ScopeStart(IN_COMMENTS),
+        seqTexts(new Text(false, false, 'baz')),
+        new Condition(false, 'clikes', ['2', '2']),
+      ],
+    },
+    {
+      query: 'in-users: foobar cliked-by:john',
+      comment: 'cliked-by is removed from account scope',
+      result: [new ScopeStart(IN_ACCOUNTS), seqTexts(new Text(false, false, 'foobar'))],
+    },
+    {
       query: 'has:files -has:audio,images',
       comment: "cliked-by: doesn't work in body scope",
       result: [
@@ -186,6 +223,21 @@ describe('search:parseQuery', () => {
       expect(parseQuery(query), 'to equal', result);
     });
   }
+
+  describe('short prefixes', () => {
+    for (const query of ['x*', '#x*', '@x*']) {
+      it(`should reject '${query}' with INVALID_SEARCH_QUERY`, () => {
+        expect(
+          () => parseQuery(query, { minPrefixLength: 2 }),
+          'to throw',
+          expect.it('to satisfy', {
+            message: 'Minimum prefix length is 2',
+            code: 'INVALID_SEARCH_QUERY',
+          }),
+        );
+      });
+    }
+  });
 });
 
 describe('search:queryComplexity', () => {
