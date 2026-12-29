@@ -48,6 +48,11 @@ describe('Search in accounts', () => {
       const foundIds = await dbAdapter.searchInAccounts('in-comments: lazy');
       expect(foundIds, 'to equal', []);
     });
+
+    it("should not require a viewer for the 'in-my:' filter", async () => {
+      const foundIds = await dbAdapter.searchInAccounts('luna in-my:saves', { viewerId: null });
+      expect(foundIds, 'to equal', [account.id]);
+    });
   });
 
   describe('Privacy restrictions', () => {

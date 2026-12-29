@@ -247,11 +247,17 @@ export type TrimTextOptions = {
   minPrefixLength: number;
 };
 
+function prefixTooShortError(minPrefixLength: number) {
+  return Object.assign(new Error(`Minimum prefix length is ${minPrefixLength}`), {
+    code: 'INVALID_SEARCH_QUERY',
+  });
+}
+
 export function trimText(text: string, { minPrefixLength }: TrimTextOptions) {
   if (/^[#@]/.test(text)) {
     if (text.endsWith('*')) {
       if (text.length <= minPrefixLength + 1) {
-        throw new Error(`Minimum prefix length is ${minPrefixLength}`);
+        throw prefixTooShortError(minPrefixLength);
       }
 
       return `${text.replace(trimTextRightRe, '$1')}*`;
@@ -262,7 +268,7 @@ export function trimText(text: string, { minPrefixLength }: TrimTextOptions) {
 
   if (text.endsWith('*')) {
     if (text.length <= minPrefixLength) {
-      throw new Error(`Minimum prefix length is ${minPrefixLength}`);
+      throw prefixTooShortError(minPrefixLength);
     }
 
     return `${text.replace(trimTextRe, '$1')}*`;
